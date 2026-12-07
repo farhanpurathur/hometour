@@ -142,6 +142,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
     if (tsRes.data) setSettings(tsRes.data);
   }, []);
 
+  // Supabase Realtime sync for live GPS, group chat, schedule & approvals
   useEffect(() => {
     const supabase = createClient();
     const channel = supabase
@@ -213,6 +214,8 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
     };
   }, [activeTab, currentUser.id, refreshAll]);
 
+
+
   const liveCarsCount = carLocationsList.filter(
     (l) => l.is_tracking && l.lat != null
   ).length;
@@ -249,6 +252,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
 
   return (
     <div className="min-h-dvh bg-slate-50 flex flex-col">
+      {/* Top Mobile Header */}
       <header className="sticky top-0 z-[500] bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900 text-white px-4 py-3 pt-safe shadow-md border-b border-white/10">
         <div className="mx-auto max-w-2xl flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -288,6 +292,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
         </div>
       </header>
 
+      {/* Main Content */}
       <main className="flex-1 mx-auto w-full max-w-2xl px-3.5 pt-3.5 pb-24">
         {activeTab === "home" && (
           <HomeTab
@@ -348,8 +353,10 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
         )}
       </main>
 
-      <AiAssistantDrawer />
+      {/* Floating AI Assistant */}
+      <AiAssistantDrawer role={currentUser.role} onDataMutated={refreshAll} />
 
+      {/* Mobile Bottom Navigation Bar */}
       <nav className="fixed bottom-0 inset-x-0 z-[700] bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe">
         <div className="mx-auto max-w-2xl flex items-center justify-around px-1 py-1.5">
           {navItems.map((item) => {
