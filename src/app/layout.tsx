@@ -16,6 +16,10 @@ export const metadata: Metadata = {
   title: "Home Tour",
   description:
     "Batch Home Tour live trip map, convoy GPS, group chat, food menus, and memories.",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
