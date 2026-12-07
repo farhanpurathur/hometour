@@ -1,29 +1,53 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Bot, Loader2, Send, Sparkles, X } from "lucide-react";
+import { Loader2, Send, ShieldCheck, X } from "lucide-react";
+import type { UserRole } from "@/lib/types";
+import {
+  MascotFace3D,
+  WalkingMascot3D,
+  type MascotMood,
+} from "@/components/WalkingMascot3D";
 
 interface AiMessage {
   role: "user" | "assistant";
   content: string;
 }
 
-const QUICK_PROMPTS = [
+const USER_QUICK_PROMPTS = [
   "What is the Day 1 schedule?",
   "What food is being served at each house?",
   "Which cars are live and who are the Car Heads?",
-  "How many stops are planned in total?",
+  "How do I update my home location link?",
 ];
 
-export function AiAssistantDrawer() {
+const ADMIN_QUICK_PROMPTS = [
+  "Show pending location requests",
+  "Which stops are missing GPS pins or menus?",
+  "Set announcement: Bus leaves at 8:30 AM sharp!",
+  "Summarize cars, Car Heads & unassigned students",
+];
+
+interface AiAssistantDrawerProps {
+  role: UserRole;
+  onDataMutated?: () => void;
+}
+
+export function AiAssistantDrawer({
+  role,
+  onDataMutated,
+}: AiAssistantDrawerProps) {
+  const isAdmin = role === "admin";
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState<AiMessage[]>([
+  const [headerMood, setHeaderMood] = useState<MascotMood>("cool");
+  const [messages, setMessages] = useState<AiMessage[]>(() => [
     {
       role: "assistant",
-      content:
-        "Hi! I'm your Home Tour AI Assistant. Ask me about the trip schedule, house stops, food menus, or car groups.",
+      content: isAdmin
+        ? "Hey Admin! I'm your 3D Home Tour Copilot. Ask me anything OR tell me to approve location requests, add menu dishes, create stops/cars, update announcements, or add students!"
+        : "Hey! I'm your walking Home Tour buddy. Ask me about the schedule, house stops, food menus, or live cars!",
     },
   ]);
 
@@ -40,6 +64,7 @@ export function AiAssistantDrawer() {
     setMessages(nextMessages);
     setInput("");
     setLoading(true);
+    setHeaderMood("thinking");
 
     setTimeout(() => {
       if (scrollRef.current) {
@@ -59,19 +84,26 @@ export function AiAssistantDrawer() {
         throw new Error(data.error || "Assistant unavailable right now");
       }
 
+      if (data.didMutate) {
+        onDataMutated?.();
+      }
+
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: data.reply },
       ]);
+      setHeaderMood("happy");
+      setTimeout(() => setHeaderMood("wink"), 2600);
     } catch (err) {
+      setHeaderMood("surprised");
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
           content:
             err instanceof Error
-              ? `Sorry, I ran into an error: ${err.message}`
-              : "Sorry, something went wrong.",
+              ? `Oops! ${err.message}`
+              : "Oops, something went wrong.",
         },
       ]);
     } finally {
@@ -84,36 +116,58 @@ export function AiAssistantDrawer() {
     }
   }
 
+  const quickPrompts = isAdmin ? ADMIN_QUICK_PROMPTS : USER_QUICK_PROMPTS;
+
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="fixed bottom-22 right-4 z-[600] flex items-center gap-2 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-xl shadow-indigo-600/30 active:scale-95 transition"
-        aria-label="Open Home Tour AI Assistant"
-      >
-        <Sparkles className="h-4 w-4" />
-        <span>AI Help</span>
-      </button>
+      {/* 3D Walking Man Mascot Trigger */}
+      <WalkingMascot3D
+        onOpen={() => setOpen(true)}
+        isAdmin={isAdmin}
+        isDrawerOpen={open}
+      />
 
       {open && (
         <div
-          className="fixed inset-0 z-[900] bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-0 z-[900] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
           onClick={() => setOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md h-[78dvh] sm:h-[620px] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl flex flex-col overflow-hidden pb-safe"
+            className="w-full max-w-md h-[80dvh] sm:h-[640px] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl flex flex-col overflow-hidden pb-safe"
           >
-            <div className="flex items-center justify-between bg-slate-950 px-4 py-3.5 text-white shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500">
-                  <Bot className="h-4 w-4" />
+            <div
+              className={`flex items-center justify-between px-4 py-3 text-white shrink-0 ${
+                isAdmin
+                  ? "bg-gradient-to-r from-slate-950 via-amber-950 to-slate-900"
+                  : "bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900"
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="shrink-0 flex items-center justify-center rounded-2xl bg-white/10 p-1 border border-white/15">
+                  <MascotFace3D
+                    mood={loading ? "thinking" : headerMood}
+                    size={32}
+                    isWalking={false}
+                    isAdmin={isAdmin}
+                  />
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold">Home Tour AI</h3>
-                  <p className="text-[10px] text-slate-300">
-                    Trip-aware • Privacy-safe
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-sm font-bold truncate">
+                      {isAdmin ? "Admin AI Copilot" : "Tour Buddy AI"}
+                    </h3>
+                    {isAdmin && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/20 px-2 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-400/30">
+                        <ShieldCheck className="h-2.5 w-2.5" />
+                        Full Admin
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-300 truncate">
+                    {isAdmin
+                      ? "Works across all Admin & User features"
+                      : "Trip schedule, menus & live car info"}
                   </p>
                 </div>
               </div>
@@ -128,7 +182,7 @@ export function AiAssistantDrawer() {
             </div>
 
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar px-3 py-2 bg-slate-50 border-b border-slate-100 shrink-0">
-              {QUICK_PROMPTS.map((qp) => (
+              {quickPrompts.map((qp) => (
                 <button
                   key={qp}
                   type="button"
@@ -155,7 +209,9 @@ export function AiAssistantDrawer() {
                   <div
                     className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
                       m.role === "user"
-                        ? "bg-indigo-600 text-white rounded-br-sm"
+                        ? isAdmin
+                          ? "bg-slate-900 text-white rounded-br-sm"
+                          : "bg-indigo-600 text-white rounded-br-sm"
                         : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm shadow-2xs"
                     }`}
                   >
@@ -166,7 +222,7 @@ export function AiAssistantDrawer() {
               {loading && (
                 <div className="flex items-center gap-2 text-xs text-slate-500">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                  Checking trip details...
+                  {isAdmin ? "Working on it..." : "Checking trip details..."}
                 </div>
               )}
             </div>
@@ -182,7 +238,11 @@ export function AiAssistantDrawer() {
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask about schedule, menus, cars..."
+                placeholder={
+                  isAdmin
+                    ? "Ask or command (e.g. 'Add Biryani to Stop 1')..."
+                    : "Ask about schedule, menus, cars..."
+                }
                 className="flex-1 rounded-full border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
               <button
