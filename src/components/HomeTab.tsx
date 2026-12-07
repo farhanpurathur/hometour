@@ -6,10 +6,12 @@ import {
   Camera,
   Clock,
   ExternalLink,
+  Map as MapIcon,
   MapPin,
   Maximize2,
   Minimize2,
   Navigation,
+  Sparkles,
   Utensils,
   X,
 } from "lucide-react";
@@ -37,6 +39,7 @@ import {
   haversineKm,
 } from "@/lib/map-utils";
 import { CarHeadTracker } from "@/components/CarHeadTracker";
+import { CandyRouteMap } from "@/components/CandyRouteMap";
 import type { StopWithDetails } from "@/components/TourMap";
 
 const TourMap = dynamic(() => import("@/components/TourMap"), {
@@ -73,6 +76,7 @@ export function HomeTab({
 }: HomeTabProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [mapMode, setMapMode] = useState<"candy" | "gps">("candy");
   const [mapExpanded, setMapExpanded] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
@@ -174,6 +178,41 @@ export function HomeTab({
         />
       )}
 
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 p-3 text-white shadow-sm">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-100">
+            Houses
+          </p>
+          <p className="mt-0.5 text-lg font-extrabold leading-none">
+            {enrichedStops.length}
+          </p>
+          <p className="mt-1 text-[10px] text-indigo-100/90">
+            {enrichedStops.filter((s) => s.status === "completed").length} visited
+          </p>
+        </div>
+        <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 p-3 text-white shadow-sm">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100">
+            Cars
+          </p>
+          <p className="mt-0.5 text-lg font-extrabold leading-none">
+            {cars.length}
+          </p>
+          <p className="mt-1 text-[10px] text-emerald-100/90">
+            {Object.values(carLocations).filter((l) => l.is_tracking).length}{" "}
+            live GPS
+          </p>
+        </div>
+        <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 p-3 text-white shadow-sm">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-100">
+            Memories
+          </p>
+          <p className="mt-0.5 text-lg font-extrabold leading-none">
+            {photos.length}
+          </p>
+          <p className="mt-1 text-[10px] text-amber-100/90">photos shared</p>
+        </div>
+      </div>
+
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
         <button
           type="button"
@@ -238,35 +277,76 @@ export function HomeTab({
         </div>
       )}
 
-      <div
-        className={`relative transition-all duration-300 ${
-          mapExpanded ? "h-[62dvh]" : "h-[38dvh] min-h-[260px]"
-        }`}
-      >
-        <TourMap
-          stops={filteredStops}
-          cars={cars}
-          carLocations={carLocations}
-          profilesById={profilesById}
-          selectedStopId={selectedStopId}
-          onSelectStop={setSelectedStopId}
-        />
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/80 p-1">
         <button
           type="button"
-          onClick={() => setMapExpanded((v) => !v)}
-          className="absolute bottom-3 left-3 z-[400] inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-md border border-slate-200 backdrop-blur"
+          onClick={() => setMapMode("candy")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
+            mapMode === "candy"
+              ? "bg-white text-indigo-700 shadow-sm"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
         >
-          {mapExpanded ? (
-            <>
-              <Minimize2 className="h-3.5 w-3.5" /> Compact map
-            </>
-          ) : (
-            <>
-              <Maximize2 className="h-3.5 w-3.5" /> Expand map
-            </>
-          )}
+          <Sparkles className="h-3.5 w-3.5" />
+          Stage Route
+        </button>
+        <button
+          type="button"
+          onClick={() => setMapMode("gps")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
+            mapMode === "gps"
+              ? "bg-white text-emerald-700 shadow-sm"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <MapIcon className="h-3.5 w-3.5" />
+          Live GPS Map
         </button>
       </div>
+
+      {mapMode === "candy" ? (
+        <CandyRouteMap
+          stops={filteredStops}
+          menuItems={menuItems}
+          selectedStopId={selectedStopId}
+          onSelectStop={(id) => {
+            setSelectedStopId(id);
+            const el = document.getElementById(`stop-${id}`);
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+          }}
+          onOpenGpsMap={() => setMapMode("gps")}
+        />
+      ) : (
+        <div
+          className={`relative transition-all duration-300 ${
+            mapExpanded ? "h-[62dvh]" : "h-[42dvh] min-h-[280px]"
+          }`}
+        >
+          <TourMap
+            stops={filteredStops}
+            cars={cars}
+            carLocations={carLocations}
+            profilesById={profilesById}
+            selectedStopId={selectedStopId}
+            onSelectStop={setSelectedStopId}
+          />
+          <button
+            type="button"
+            onClick={() => setMapExpanded((v) => !v)}
+            className="absolute bottom-3 left-3 z-[400] inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-md border border-slate-200 backdrop-blur"
+          >
+            {mapExpanded ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" /> Compact map
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5" /> Expand map
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       <div className="space-y-3">
         <div className="flex items-center justify-between px-1">
@@ -327,6 +407,7 @@ export function HomeTab({
             return (
               <div
                 key={stop.id}
+                id={`stop-${stop.id}`}
                 onClick={() => setSelectedStopId(stop.id)}
                 className={`rounded-3xl bg-white p-4 transition border cursor-pointer ${
                   isSelected
