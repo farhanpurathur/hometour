@@ -1,0 +1,360 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import L from "leaflet";
+import { Compass, LocateFixed, Navigation } from "lucide-react";
+import type { Car, CarLocation, Profile, Stop } from "@/lib/types";
+import {
+  estimateArrivalClock,
+  formatDistance,
+  formatDurationMinutes,
+  haversineKm,
+} from "@/lib/map-utils";
+
+export interface StopWithDetails extends Stop {
+  hosts: Profile[];
+}
+
+interface TourMapProps {
+  stops: StopWithDetails[];
+  cars: Car[];
+  carLocations: Record<string, CarLocation>;
+  profilesById: Record<string, Profile>;
+  selectedStopId: string | null;
+  onSelectStop: (stopId: string) => void;
+  onRouteMetrics?: (metrics: {
+    totalDistanceKm: number;
+    totalDurationMin: number;
+    legToSelected?: { distanceKm: number; durationMin: number; fromLabel: string };
+  }) => void;
+}
+
+export default function TourMap({
+  stops,
+  cars,
+  carLocations,
+  profilesById,
+  selectedStopId,
+  onSelectStop,
+  onRouteMetrics,
+}: TourMapProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const layersRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
+  const carMarkersRef = useRef<L.LayerGroup | null>(null);
+  const [routeSummary, setRouteSummary] = useState<{
+    distanceKm: number;
+    durationMin: number;
+  } | null>(null);
+
+  const mappableStops = stops.filter(
+    (s) => typeof s.lat === "number" && typeof s.lng === "number"
+  );
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [10.8505, 76.2711],
+      zoom: 11,
+      zoomControl: false,
+    });
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap",
+      maxZoom: 19,
+    }).addTo(map);
+
+    L.control.zoom({ position: "bottomright" }).addTo(map);
+
+    routeLayerRef.current = L.layerGroup().addTo(map);
+    layersRef.current = L.layerGroup().addTo(map);
+    carMarkersRef.current = L.layerGroup().addTo(map);
+    mapRef.current = map;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const layers = layersRef.current;
+    const routeLayer = routeLayerRef.current;
+    if (!map || !layers || !routeLayer) return;
+
+    layers.clearLayers();
+    routeLayer.clearLayers();
+
+    mappableStops.forEach((stop, index) => {
+      const isSelected = stop.id === selectedStopId;
+      const isCurrent = stop.status === "current";
+      const isDone = stop.status === "completed";
+
+      const bg = isCurrent
+        ? "#10b981"
+        : isDone
+        ? "#64748b"
+        : isSelected
+        ? "#2563eb"
+        : "#0f172a";
+
+      const hostNames =
+        stop.hosts.map((h) => h.display_name).join(" & ") ||
+        stop.title ||
+        `Stop ${index + 1}`;
+
+      const icon = L.divIcon({
+        className: "custom-stop-pin",
+        html: `<div style="
+          display:flex;align-items:center;justify-content:center;
+          width:${isSelected ? 36 : 30}px;height:${isSelected ? 36 : 30}px;
+          border-radius:9999px;background:${bg};color:#fff;
+          font-weight:700;font-size:${isSelected ? 14 : 12}px;
+          border:3px solid #fff;
+          box-shadow:0 6px 14px rgba(15,23,42,0.35);
+          transform:translate(-50%,-50%);
+        ">${index + 1}</div>`,
+        iconSize: [0, 0],
+      });
+
+      const marker = L.marker([stop.lat!, stop.lng!], { icon }).addTo(layers);
+      marker.bindTooltip(
+        `<div style="font-weight:600">Day ${stop.day_number} • ${hostNames}</div>`,
+        { direction: "top", offset: [0, -16] }
+      );
+      marker.on("click", () => onSelectStop(stop.id));
+    });
+
+    let cancelled = false;
+    async function loadRoute() {
+      if (mappableStops.length < 2) {
+        setRouteSummary(null);
+        return;
+      }
+
+      const coordsStr = mappableStops
+        .map((s) => `${s.lng},${s.lat}`)
+        .join(";");
+
+      try {
+        const res = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=geojson`
+        );
+        if (!res.ok) throw new Error("OSRM failed");
+        const data = await res.json();
+        if (cancelled || !data.routes?.[0]) return;
+
+        const route = data.routes[0];
+        const latLngs: [number, number][] = route.geometry.coordinates.map(
+          ([lng, lat]: [number, number]) => [lat, lng]
+        );
+        L.polyline(latLngs, {
+          color: "#2563eb",
+          weight: 4.5,
+          opacity: 0.85,
+        }).addTo(routeLayer!);
+
+        const distanceKm = route.distance / 1000;
+        const durationMin = route.duration / 60;
+        setRouteSummary({ distanceKm, durationMin });
+        onRouteMetrics?.({
+          totalDistanceKm: distanceKm,
+          totalDurationMin: durationMin,
+        });
+      } catch {
+        if (cancelled) return;
+        const pts: [number, number][] = mappableStops.map((s) => [
+          s.lat!,
+          s.lng!,
+        ]);
+        L.polyline(pts, {
+          color: "#2563eb",
+          weight: 3.5,
+          dashArray: "6 8",
+          opacity: 0.75,
+        }).addTo(routeLayer!);
+
+        let totalKm = 0;
+        for (let i = 1; i < pts.length; i++) {
+          totalKm += haversineKm(
+            pts[i - 1][0],
+            pts[i - 1][1],
+            pts[i][0],
+            pts[i][1]
+          );
+        }
+        const durationMin = (totalKm / 35) * 60;
+        setRouteSummary({ distanceKm: totalKm, durationMin });
+        onRouteMetrics?.({
+          totalDistanceKm: totalKm,
+          totalDurationMin: durationMin,
+        });
+      }
+    }
+
+    loadRoute();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mappableStops.map((s) => `${s.id}:${s.lat}:${s.lng}:${s.status}`).join("|"), selectedStopId]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const points: [number, number][] = mappableStops.map((s) => [s.lat!, s.lng!]);
+    Object.values(carLocations).forEach((loc) => {
+      if (loc.is_tracking && loc.lat && loc.lng) {
+        points.push([loc.lat, loc.lng]);
+      }
+    });
+
+    if (points.length === 1) {
+      map.setView(points[0], 14, { animate: true });
+    } else if (points.length > 1) {
+      map.fitBounds(points, { padding: [44, 44], maxZoom: 15 });
+    }
+  }, [mappableStops.length]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !selectedStopId) return;
+    const stop = mappableStops.find((s) => s.id === selectedStopId);
+    if (stop) {
+      map.panTo([stop.lat!, stop.lng!], { animate: true });
+    }
+  }, [selectedStopId]);
+
+  useEffect(() => {
+    const carMarkers = carMarkersRef.current;
+    if (!carMarkers) return;
+    carMarkers.clearLayers();
+
+    cars.forEach((car) => {
+      const loc = carLocations[car.id];
+      if (!loc || !loc.is_tracking || loc.lat == null || loc.lng == null) return;
+
+      const headName = car.head_user_id
+        ? profilesById[car.head_user_id]?.display_name || "Head"
+        : "Head";
+
+      const carIcon = L.divIcon({
+        className: "car-head-pin",
+        html: `<div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;">
+          <div style="
+            background:${car.color};color:#fff;padding:4px 8px;border-radius:9999px;
+            font-size:11px;font-weight:700;white-space:nowrap;
+            border:2px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.35);
+            display:flex;align-items:center;gap:4px;
+          ">
+            <span>🚗</span><span>${car.name}</span>
+          </div>
+          <div style="
+            margin-top:2px;width:10px;height:10px;border-radius:9999px;
+            background:${car.color};border:2px solid #fff;
+            box-shadow:0 0 0 6px ${car.color}44;
+          "></div>
+        </div>`,
+        iconSize: [0, 0],
+      });
+
+      const marker = L.marker([loc.lat, loc.lng], { icon: carIcon }).addTo(
+        carMarkers
+      );
+      const speedKmh = loc.speed ? Math.round(loc.speed * 3.6) : 0;
+      marker.bindPopup(
+        `<div style="font-size:12px">
+          <strong>${car.name}</strong><br/>
+          Head: ${headName}<br/>
+          Speed: ${speedKmh} km/h<br/>
+          Updated: ${new Date(loc.updated_at).toLocaleTimeString()}
+        </div>`
+      );
+    });
+  }, [cars, carLocations, profilesById]);
+
+  function fitAll() {
+    const map = mapRef.current;
+    if (!map) return;
+    const points: [number, number][] = mappableStops.map((s) => [s.lat!, s.lng!]);
+    Object.values(carLocations).forEach((loc) => {
+      if (loc.is_tracking && loc.lat && loc.lng) points.push([loc.lat, loc.lng]);
+    });
+    if (points.length === 1) map.setView(points[0], 14);
+    else if (points.length > 1) map.fitBounds(points, { padding: [40, 40], maxZoom: 15 });
+  }
+
+  function centerOnActiveCar() {
+    const map = mapRef.current;
+    if (!map) return;
+    const active = Object.values(carLocations).find(
+      (l) => l.is_tracking && l.lat != null && l.lng != null
+    );
+    if (active) {
+      map.setView([active.lat!, active.lng!], 15, { animate: true });
+    }
+  }
+
+  const activeCarsCount = Object.values(carLocations).filter(
+    (l) => l.is_tracking && l.lat != null
+  ).length;
+
+  return (
+    <div className="relative w-full h-full rounded-3xl overflow-hidden border border-slate-200 bg-slate-100 shadow-sm">
+      <div ref={containerRef} className="w-full h-full min-h-[260px]" />
+
+      {routeSummary && (
+        <div className="pointer-events-none absolute top-3 left-3 z-[400] flex flex-wrap items-center gap-1.5">
+          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-slate-950/85 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-md shadow-lg">
+            <Navigation className="h-3.5 w-3.5 text-emerald-400" />
+            <span>{formatDistance(routeSummary.distanceKm)}</span>
+            <span className="text-slate-400">•</span>
+            <span>{formatDurationMinutes(routeSummary.durationMin)}</span>
+            <span className="text-slate-400">•</span>
+            <span className="text-emerald-300">
+              ETA {estimateArrivalClock(routeSummary.durationMin)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="absolute top-3 right-3 z-[400] flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={fitAll}
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-slate-800 shadow-md border border-slate-200 active:scale-95"
+          title="Fit all stops"
+        >
+          <Compass className="h-4 w-4" />
+        </button>
+        {activeCarsCount > 0 && (
+          <button
+            type="button"
+            onClick={centerOnActiveCar}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-600 text-white shadow-md active:scale-95"
+            title="Center on live convoy"
+          >
+            <LocateFixed className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      {mappableStops.length === 0 && activeCarsCount === 0 && (
+        <div className="pointer-events-none absolute inset-0 z-[350] flex items-center justify-center bg-slate-900/10 backdrop-blur-[1px]">
+          <div className="rounded-2xl bg-white/95 px-4 py-3 text-center shadow-lg border border-slate-200 max-w-xs mx-4">
+            <p className="text-xs font-semibold text-slate-800">
+              No map pins added yet
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Ask Admin to add or approve house location links to see the trip route here.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
