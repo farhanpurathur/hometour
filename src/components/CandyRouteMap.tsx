@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Check,
@@ -9,9 +9,15 @@ import {
   Navigation,
   Sparkles,
   Star,
+  Utensils,
+  X,
 } from "lucide-react";
-import { getFoodIcon } from "@/lib/food-icons";
-import type { MenuItem, Profile } from "@/lib/types";
+import {
+  DIETARY_LABELS,
+  FOOD_TYPE_LABELS,
+  getFoodIcon,
+} from "@/lib/food-icons";
+import type { DietaryType, FoodType, MenuItem, Profile } from "@/lib/types";
 import type { StopWithDetails } from "@/components/TourMap";
 
 interface CandyRouteMapProps {
@@ -22,6 +28,14 @@ interface CandyRouteMapProps {
   onOpenGpsMap: () => void;
 }
 
+interface StageMenuPreview {
+  id: string;
+  name: string;
+  food_type: FoodType;
+  dietary: DietaryType;
+  icon_key: string;
+}
+
 const DEMO_STAGES: Array<{
   id: string;
   day_number: number;
@@ -29,7 +43,12 @@ const DEMO_STAGES: Array<{
   time: string;
   status: "completed" | "current" | "upcoming";
   initials: string;
-  foods: string[];
+  foods: Array<{
+    name: string;
+    food_type: FoodType;
+    dietary: DietaryType;
+    icon_key: string;
+  }>;
 }> = [
   {
     id: "demo-1",
@@ -38,7 +57,10 @@ const DEMO_STAGES: Array<{
     time: "08:30 AM",
     status: "completed",
     initials: "GO",
-    foods: ["chai", "samosa"],
+    foods: [
+      { name: "Masala Chai", food_type: "drink", dietary: "beverage", icon_key: "chai" },
+      { name: "Hot Samosa", food_type: "snack", dietary: "veg", icon_key: "samosa" },
+    ],
   },
   {
     id: "demo-2",
@@ -47,7 +69,10 @@ const DEMO_STAGES: Array<{
     time: "09:45 AM",
     status: "completed",
     initials: "AR",
-    foods: ["dosa", "coffee"],
+    foods: [
+      { name: "Ghee Roast Dosa", food_type: "breakfast", dietary: "veg", icon_key: "dosa" },
+      { name: "Filter Coffee", food_type: "drink", dietary: "beverage", icon_key: "coffee" },
+    ],
   },
   {
     id: "demo-3",
@@ -56,7 +81,11 @@ const DEMO_STAGES: Array<{
     time: "12:30 PM",
     status: "current",
     initials: "FD",
-    foods: ["biryani", "chicken", "payasam"],
+    foods: [
+      { name: "Malabar Biryani", food_type: "lunch", dietary: "non_veg", icon_key: "biryani" },
+      { name: "Chicken 65", food_type: "lunch", dietary: "non_veg", icon_key: "chicken" },
+      { name: "Vermicelli Payasam", food_type: "dessert", dietary: "veg", icon_key: "payasam" },
+    ],
   },
   {
     id: "demo-4",
@@ -65,7 +94,10 @@ const DEMO_STAGES: Array<{
     time: "04:15 PM",
     status: "upcoming",
     initials: "RO",
-    foods: ["burger", "juice"],
+    foods: [
+      { name: "Loaded Burger", food_type: "snack", dietary: "non_veg", icon_key: "burger" },
+      { name: "Watermelon Juice", food_type: "drink", dietary: "beverage", icon_key: "juice" },
+    ],
   },
   {
     id: "demo-5",
@@ -74,7 +106,10 @@ const DEMO_STAGES: Array<{
     time: "07:30 PM",
     status: "upcoming",
     initials: "KA",
-    foods: ["parotta", "icecream"],
+    foods: [
+      { name: "Kerala Parotta", food_type: "dinner", dietary: "veg", icon_key: "parotta" },
+      { name: "Vanilla Ice Cream", food_type: "dessert", dietary: "veg", icon_key: "icecream" },
+    ],
   },
 ];
 
@@ -108,6 +143,7 @@ export function CandyRouteMap({
   onSelectStop,
   onOpenGpsMap,
 }: CandyRouteMapProps) {
+  const [menuStageId, setMenuStageId] = useState<string | null>(null);
   const isDemo = stops.length === 0;
 
   const stages = useMemo(() => {
@@ -121,7 +157,10 @@ export function CandyRouteMap({
         status: d.status,
         hosts: [] as Profile[],
         initials: d.initials,
-        foodEmojis: d.foods.map((k) => getFoodIcon(k).emoji),
+        menuList: d.foods.map((f, fIdx) => ({
+          id: `${d.id}-food-${fIdx}`,
+          ...f,
+        })) as StageMenuPreview[],
         isDemo: true,
       }));
     }
@@ -129,10 +168,16 @@ export function CandyRouteMap({
     return stops.map((s, idx) => {
       const hostNames = s.hosts.map((h) => h.display_name).join(" & ");
       const label = s.title || hostNames || `Stop #${idx + 1}`;
-      const foods = menuItems
+      const stopMenu = menuItems
         .filter((m) => m.stop_id === s.id)
-        .slice(0, 3)
-        .map((m) => getFoodIcon(m.icon_key).emoji);
+        .sort((a, b) => a.sort_order - b.sort_order)
+        .map((m) => ({
+          id: m.id,
+          name: m.name,
+          food_type: m.food_type,
+          dietary: m.dietary,
+          icon_key: m.icon_key,
+        }));
 
       return {
         id: s.id,
@@ -145,11 +190,16 @@ export function CandyRouteMap({
         initials: (hostNames || s.title || `S${idx + 1}`)
           .slice(0, 2)
           .toUpperCase(),
-        foodEmojis: foods,
+        menuList: stopMenu,
         isDemo: false,
       };
     });
   }, [isDemo, stops, menuItems]);
+
+  const activeMenuStage = useMemo(
+    () => stages.find((s) => s.id === menuStageId) ?? null,
+    [stages, menuStageId]
+  );
 
   const completedCount = stages.filter((s) => s.status === "completed").length;
   const progressPct =
@@ -218,7 +268,7 @@ export function CandyRouteMap({
             <p className="text-[11px] text-indigo-100 mt-0.5">
               {isDemo
                 ? "Sample route preview — add real stops in Admin to customize!"
-                : "Tap any stage to inspect host, food menu & Google Maps pin"}
+                : "Tap any stage to inspect host, or tap Menu to view food served"}
             </p>
           </div>
 
@@ -451,10 +501,17 @@ export function CandyRouteMap({
                   </div>
                 )}
 
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => !stage.isDemo && onSelectStop(stage.id)}
-                  className={`absolute top-1/2 -translate-y-1/2 w-38 sm:w-44 rounded-2xl bg-white/95 backdrop-blur-xs border p-2 text-left shadow-md transition hover:scale-[1.02] active:scale-95 ${
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && !stage.isDemo) {
+                      e.preventDefault();
+                      onSelectStop(stage.id);
+                    }
+                  }}
+                  className={`absolute top-1/2 -translate-y-1/2 w-38 sm:w-44 rounded-2xl bg-white/95 backdrop-blur-xs border p-2 text-left shadow-md transition hover:scale-[1.02] cursor-pointer ${
                     isSelected
                       ? "border-blue-500 ring-2 ring-blue-500/20"
                       : "border-white"
@@ -473,17 +530,23 @@ export function CandyRouteMap({
                     <Clock className="h-2.5 w-2.5 shrink-0 text-indigo-500" />
                     <span className="truncate">{stage.time}</span>
                   </div>
-                  {stage.foodEmojis.length > 0 && (
-                    <div className="mt-1 flex items-center gap-1">
-                      <span className="text-[10px] font-semibold text-amber-700">
-                        Menu:
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuStageId(stage.id);
+                    }}
+                    className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 hover:bg-amber-200 px-2.5 py-1 text-[10px] font-bold text-amber-900 border border-amber-300/80 active:scale-95 transition"
+                  >
+                    <Utensils className="h-2.5 w-2.5 text-amber-700" />
+                    <span>Menu</span>
+                    {stage.menuList.length > 0 && (
+                      <span className="rounded-full bg-amber-600 px-1.5 py-0.2 text-[9px] text-white">
+                        {stage.menuList.length}
                       </span>
-                      <span className="text-xs leading-none">
-                        {stage.foodEmojis.join(" ")}
-                      </span>
-                    </div>
-                  )}
-                </button>
+                    )}
+                  </button>
+                </div>
               </motion.div>
             </div>
           );
@@ -499,6 +562,108 @@ export function CandyRouteMap({
           </span>
         </div>
       </div>
+
+      {activeMenuStage && (
+        <div
+          className="fixed inset-0 z-[1000] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setMenuStageId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden pb-safe"
+          >
+            <div className="flex items-center justify-between gap-2 bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3.5 text-white">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <Utensils className="h-4 w-4 shrink-0" />
+                  <h4 className="text-sm font-extrabold truncate">
+                    Menu • {activeMenuStage.label}
+                  </h4>
+                </div>
+                <p className="text-[11px] text-amber-100">
+                  Stage #{activeMenuStage.index} • Day {activeMenuStage.day_number} •{" "}
+                  {activeMenuStage.time}
+                  {activeMenuStage.isDemo ? " (Sample)" : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMenuStageId(null)}
+                className="rounded-full bg-white/20 p-1.5 text-white hover:bg-white/30"
+                aria-label="Close menu"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[55dvh] overflow-y-auto p-4 space-y-2.5">
+              {activeMenuStage.menuList.length === 0 ? (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-6 text-center text-xs text-slate-500">
+                  No menu items added for this house yet.
+                </div>
+              ) : (
+                activeMenuStage.menuList.map((item) => {
+                  const icon = getFoodIcon(item.icon_key);
+                  const diet = DIETARY_LABELS[item.dietary];
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="text-2xl leading-none shrink-0">
+                          {icon.emoji}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">
+                            {item.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {FOOD_TYPE_LABELS[item.food_type]}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${diet.badgeClass}`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${diet.dotClass}`}
+                        />
+                        {diet.label}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 border-t border-slate-100 px-4 py-3 bg-slate-50">
+              {!activeMenuStage.isDemo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = activeMenuStage.id;
+                    setMenuStageId(null);
+                    onSelectStop(id);
+                  }}
+                  className="flex-1 rounded-2xl bg-slate-950 py-2.5 text-xs font-semibold text-white"
+                >
+                  View House Card &amp; Directions
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMenuStageId(null)}
+                className={`${
+                  activeMenuStage.isDemo ? "w-full" : "px-4"
+                } rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700`}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
