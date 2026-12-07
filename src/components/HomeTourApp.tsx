@@ -249,7 +249,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
 
   return (
     <div className="min-h-dvh bg-slate-50 flex flex-col">
-      <header className="sticky top-0 z-[500] bg-slate-950 text-white px-4 py-3 pt-safe shadow-sm">
+      <header className="sticky top-0 z-[500] bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900 text-white px-4 py-3 pt-safe shadow-md border-b border-white/10">
         <div className="mx-auto max-w-2xl flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
