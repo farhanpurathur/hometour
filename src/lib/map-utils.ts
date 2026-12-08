@@ -15,10 +15,14 @@ export function isValidCoords(lat: number, lng: number): boolean {
   );
 }
 
+/**
+ * Extracts lat/lng directly from common Google Maps URL formats or plain "lat, lng" text.
+ */
 export function parseCoordsFromMapInput(input: string): ParsedCoords | null {
   const raw = input.trim();
   if (!raw) return null;
 
+  // Plain "lat, lng"
   const plainMatch = raw.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
   if (plainMatch) {
     const lat = parseFloat(plainMatch[1]);
@@ -26,6 +30,7 @@ export function parseCoordsFromMapInput(input: string): ParsedCoords | null {
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
+  // !3dLAT!4dLNG (Google Maps place pin)
   const dataPinMatch = raw.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
   if (dataPinMatch) {
     const lat = parseFloat(dataPinMatch[1]);
@@ -33,6 +38,7 @@ export function parseCoordsFromMapInput(input: string): ParsedCoords | null {
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
+  // @LAT,LNG,zoom
   const atMatch = raw.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
   if (atMatch) {
     const lat = parseFloat(atMatch[1]);
@@ -40,6 +46,7 @@ export function parseCoordsFromMapInput(input: string): ParsedCoords | null {
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
+  // ?q=LAT,LNG or ?query=LAT,LNG or &ll=LAT,LNG or &destination=LAT,LNG
   const queryMatch = raw.match(/[?&](?:q|query|ll|destination|center)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
   if (queryMatch) {
     const lat = parseFloat(queryMatch[1]);
@@ -47,6 +54,7 @@ export function parseCoordsFromMapInput(input: string): ParsedCoords | null {
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
+  // /search/LAT,LNG
   const searchPathMatch = raw.match(/\/search\/(-?\d+\.\d+),\s*\+?(-?\d+\.\d+)/);
   if (searchPathMatch) {
     const lat = parseFloat(searchPathMatch[1]);
@@ -72,6 +80,22 @@ export function isShortMapUrl(input: string): boolean {
 
 export function buildGoogleMapsDirUrl(lat: number, lng: number): string {
   return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+}
+
+export function buildGoogleMapsRouteUrl(
+  destLat: number,
+  destLng: number,
+  originLat?: number | null,
+  originLng?: number | null
+): string {
+  if (
+    originLat != null &&
+    originLng != null &&
+    isValidCoords(originLat, originLng)
+  ) {
+    return `https://www.google.com/maps/dir/?api=1&origin=${originLat},${originLng}&destination=${destLat},${destLng}&travelmode=driving`;
+  }
+  return buildGoogleMapsDirUrl(destLat, destLng);
 }
 
 export function buildGoogleMapsViewUrl(lat: number, lng: number): string {

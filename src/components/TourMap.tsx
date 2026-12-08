@@ -22,6 +22,10 @@ interface TourMapProps {
   profilesById: Record<string, Profile>;
   selectedStopId: string | null;
   focusedCarId?: string | null;
+  directionsOrigin?: { lat: number; lng: number; label: string } | null;
+  directionsDest?: { lat: number; lng: number; label: string } | null;
+  directionsCoords?: [number, number][] | null;
+  myLocation?: { lat: number; lng: number } | null;
   onSelectStop: (stopId: string) => void;
   onRouteMetrics?: (metrics: {
     totalDistanceKm: number;
@@ -37,6 +41,10 @@ export default function TourMap({
   profilesById,
   selectedStopId,
   focusedCarId,
+  directionsOrigin,
+  directionsDest,
+  directionsCoords,
+  myLocation,
   onSelectStop,
   onRouteMetrics,
 }: TourMapProps) {
@@ -44,6 +52,7 @@ export default function TourMap({
   const mapRef = useRef<L.Map | null>(null);
   const layersRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
+  const directionLayerRef = useRef<L.LayerGroup | null>(null);
   const carMarkersRef = useRef<L.LayerGroup | null>(null);
   const [routeSummary, setRouteSummary] = useState<{
     distanceKm: number;
@@ -72,6 +81,7 @@ export default function TourMap({
     L.control.zoom({ position: "bottomright" }).addTo(map);
 
     routeLayerRef.current = L.layerGroup().addTo(map);
+    directionLayerRef.current = L.layerGroup().addTo(map);
     layersRef.current = L.layerGroup().addTo(map);
     carMarkersRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
@@ -242,6 +252,75 @@ export default function TourMap({
       map.panTo([stop.lat!, stop.lng!], { animate: true });
     }
   }, [selectedStopId]);
+
+  // Render active Directions route & user GPS dot
+  useEffect(() => {
+    const map = mapRef.current;
+    const dirLayer = directionLayerRef.current;
+    if (!map || !dirLayer) return;
+    dirLayer.clearLayers();
+
+    if (myLocation) {
+      const meIcon = L.divIcon({
+        className: "my-gps-dot",
+        html: `<div style="transform:translate(-50%,-50%);position:relative;">
+          <div style="width:16px;height:16px;border-radius:9999px;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 8px rgba(37,99,235,0.28);"></div>
+        </div>`,
+        iconSize: [0, 0],
+      });
+      L.marker([myLocation.lat, myLocation.lng], { icon: meIcon })
+        .bindTooltip("Your GPS Location", { direction: "top", offset: [0, -10] })
+        .addTo(dirLayer);
+    }
+
+    if (directionsCoords && directionsCoords.length >= 2) {
+      // Dark outer casing for crisp mobile contrast
+      L.polyline(directionsCoords, {
+        color: "#064e3b",
+        weight: 8,
+        opacity: 0.75,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(dirLayer);
+
+      // Bright emerald inner navigation ribbon
+      L.polyline(directionsCoords, {
+        color: "#10b981",
+        weight: 4.5,
+        opacity: 0.98,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(dirLayer);
+
+      if (directionsOrigin) {
+        const startIcon = L.divIcon({
+          className: "dir-start-pin",
+          html: `<div style="transform:translate(-50%,-50%);background:#0f172a;color:#fff;padding:3px 7px;border-radius:9999px;font-size:10px;font-weight:800;border:2px solid #fff;white-space:nowrap;box-shadow:0 4px 10px rgba(0,0,0,0.3);">START</div>`,
+          iconSize: [0, 0],
+        });
+        L.marker([directionsOrigin.lat, directionsOrigin.lng], {
+          icon: startIcon,
+        })
+          .bindTooltip(directionsOrigin.label)
+          .addTo(dirLayer);
+      }
+
+      if (directionsDest) {
+        const destIcon = L.divIcon({
+          className: "dir-dest-pin",
+          html: `<div style="transform:translate(-50%,-120%);background:#e11d48;color:#fff;padding:3px 8px;border-radius:9999px;font-size:10px;font-weight:800;border:2px solid #fff;white-space:nowrap;box-shadow:0 4px 10px rgba(0,0,0,0.35);">🏁 DEST</div>`,
+          iconSize: [0, 0],
+        });
+        L.marker([directionsDest.lat, directionsDest.lng], {
+          icon: destIcon,
+        })
+          .bindTooltip(directionsDest.label)
+          .addTo(dirLayer);
+      }
+
+      map.fitBounds(directionsCoords, { padding: [46, 46], maxZoom: 15 });
+    }
+  }, [directionsCoords, directionsOrigin, directionsDest, myLocation]);
 
   // Pan to focused car when tapped from convoy strip
   useEffect(() => {
