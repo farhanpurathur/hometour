@@ -1,8 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { Car as CarIcon, Loader2, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  Car as CarIcon,
+  ExternalLink,
+  Loader2,
+  MapPin,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { buildGoogleMapsViewUrl } from "@/lib/map-utils";
 import type { Car, CarLocation, Profile } from "@/lib/types";
 
 const CAR_COLORS = [
@@ -179,6 +188,7 @@ export function AdminCarsSection({
         </button>
       </form>
 
+      {/* Car Groups List */}
       <div className="space-y-3">
         {cars.map((car) => {
           const loc = carLocations[car.id];
@@ -202,8 +212,24 @@ export function AdminCarsSection({
                     </p>
                     <p className="text-[11px] text-slate-500">
                       {car.plate_number || "No plate"} •{" "}
-                      {loc?.is_tracking ? "🟢 GPS Live" : "⚪ GPS Offline"}
+                      {loc?.is_tracking && loc?.lat != null
+                        ? "🟢 GPS Live"
+                        : loc?.lat != null
+                        ? "📍 Last Pin Saved"
+                        : "⚪ Offline — Head taps Share GPS on Home"}
                     </p>
+                    {loc?.lat != null && loc?.lng != null && (
+                      <a
+                        href={buildGoogleMapsViewUrl(loc.lat, loc.lng)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 hover:underline"
+                      >
+                        <MapPin className="h-2.5 w-2.5" />
+                        {loc.lat.toFixed(4)}, {loc.lng.toFixed(4)}
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    )}
                   </div>
                 </div>
                 <button

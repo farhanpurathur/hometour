@@ -21,6 +21,7 @@ interface TourMapProps {
   carLocations: Record<string, CarLocation>;
   profilesById: Record<string, Profile>;
   selectedStopId: string | null;
+  focusedCarId?: string | null;
   onSelectStop: (stopId: string) => void;
   onRouteMetrics?: (metrics: {
     totalDistanceKm: number;
@@ -35,6 +36,7 @@ export default function TourMap({
   carLocations,
   profilesById,
   selectedStopId,
+  focusedCarId,
   onSelectStop,
   onRouteMetrics,
 }: TourMapProps) {
@@ -241,7 +243,17 @@ export default function TourMap({
     }
   }, [selectedStopId]);
 
-  // Render live Car Head GPS markers
+  // Pan to focused car when tapped from convoy strip
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusedCarId) return;
+    const loc = carLocations[focusedCarId];
+    if (loc && loc.lat != null && loc.lng != null) {
+      map.setView([loc.lat, loc.lng], 15, { animate: true });
+    }
+  }, [focusedCarId, carLocations]);
+
+  // Render live & last-known Car Head GPS markers
   useEffect(() => {
     const carMarkers = carMarkersRef.current;
     if (!carMarkers) return;
@@ -249,8 +261,9 @@ export default function TourMap({
 
     cars.forEach((car) => {
       const loc = carLocations[car.id];
-      if (!loc || !loc.is_tracking || loc.lat == null || loc.lng == null) return;
+      if (!loc || loc.lat == null || loc.lng == null) return;
 
+      const isLive = Boolean(loc.is_tracking);
       const headName = car.head_user_id
         ? profilesById[car.head_user_id]?.display_name || "Head"
         : "Head";
@@ -259,17 +272,18 @@ export default function TourMap({
         className: "car-head-pin",
         html: `<div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;">
           <div style="
-            background:${car.color};color:#fff;padding:4px 8px;border-radius:9999px;
+            background:${car.color};color:#fff;padding:4px 9px;border-radius:9999px;
             font-size:11px;font-weight:700;white-space:nowrap;
             border:2px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.35);
-            display:flex;align-items:center;gap:4px;
+            display:flex;align-items:center;gap:4px;opacity:${isLive ? 1 : 0.82};
           ">
             <span>🚗</span><span>${car.name}</span>
+            <span style="font-size:9px;background:${isLive ? "#10b981" : "#64748b"};padding:1px 5px;border-radius:9999px;">${isLive ? "LIVE" : "PIN"}</span>
           </div>
           <div style="
             margin-top:2px;width:10px;height:10px;border-radius:9999px;
             background:${car.color};border:2px solid #fff;
-            box-shadow:0 0 0 6px ${car.color}44;
+            box-shadow:0 0 0 6px ${car.color}${isLive ? "55" : "22"};
           "></div>
         </div>`,
         iconSize: [0, 0],
@@ -281,21 +295,24 @@ export default function TourMap({
       const speedKmh = loc.speed ? Math.round(loc.speed * 3.6) : 0;
       marker.bindPopup(
         `<div style="font-size:12px">
-          <strong>${car.name}</strong><br/>
+          <strong>🚗 ${car.name}</strong> (${isLive ? "Live GPS" : "Last Known"})<br/>
           Head: ${headName}<br/>
           Speed: ${speedKmh} km/h<br/>
           Updated: ${new Date(loc.updated_at).toLocaleTimeString()}
         </div>`
       );
+      if (car.id === focusedCarId) {
+        marker.openPopup();
+      }
     });
-  }, [cars, carLocations, profilesById]);
+  }, [cars, carLocations, profilesById, focusedCarId]);
 
   function fitAll() {
     const map = mapRef.current;
     if (!map) return;
     const points: [number, number][] = mappableStops.map((s) => [s.lat!, s.lng!]);
     Object.values(carLocations).forEach((loc) => {
-      if (loc.is_tracking && loc.lat && loc.lng) points.push([loc.lat, loc.lng]);
+      if (loc.lat != null && loc.lng != null) points.push([loc.lat, loc.lng]);
     });
     if (points.length === 1) map.setView(points[0], 14);
     else if (points.length > 1) map.fitBounds(points, { padding: [40, 40], maxZoom: 15 });
@@ -304,16 +321,17 @@ export default function TourMap({
   function centerOnActiveCar() {
     const map = mapRef.current;
     if (!map) return;
-    const active = Object.values(carLocations).find(
-      (l) => l.is_tracking && l.lat != null && l.lng != null
-    );
+    const active =
+      Object.values(carLocations).find(
+        (l) => l.is_tracking && l.lat != null && l.lng != null
+      ) || Object.values(carLocations).find((l) => l.lat != null && l.lng != null);
     if (active) {
       map.setView([active.lat!, active.lng!], 15, { animate: true });
     }
   }
 
   const activeCarsCount = Object.values(carLocations).filter(
-    (l) => l.is_tracking && l.lat != null
+    (l) => l.lat != null && l.lng != null
   ).length;
 
   return (
