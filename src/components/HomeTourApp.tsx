@@ -64,6 +64,17 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
   const [reactions, setReactions] = useState<ChatReaction[]>(initial.reactions);
   const [settings, setSettings] = useState<TripSettings>(initial.settings);
   const [unreadChat, setUnreadChat] = useState(0);
+  const [adminMaximized, setAdminMaximized] = useState(false);
+
+  const handleCarLocationUpdated = useCallback((row: CarLocation) => {
+    setCarLocationsList((prev) => {
+      const idx = prev.findIndex((c) => c.car_id === row.car_id);
+      if (idx === -1) return [...prev, row];
+      const next = [...prev];
+      next[idx] = row;
+      return next;
+    });
+  }, []);
 
   const currentUser = useMemo(
     () =>
@@ -207,6 +218,31 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
         { event: "*", schema: "public", table: "location_requests" },
         () => refreshAll()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "cars" },
+        () => refreshAll()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "profiles" },
+        () => refreshAll()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "stop_hosts" },
+        () => refreshAll()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "menu_items" },
+        () => refreshAll()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "trip_settings" },
+        () => refreshAll()
+      )
       .subscribe();
 
     return () => {
@@ -293,7 +329,11 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 mx-auto w-full max-w-2xl px-3.5 pt-3.5 pb-24">
+      <main
+        className={`flex-1 mx-auto w-full px-3.5 pt-3.5 pb-24 transition-[max-width] duration-300 ${
+          activeTab === "admin" && adminMaximized ? "max-w-5xl" : "max-w-2xl"
+        }`}
+      >
         {activeTab === "home" && (
           <HomeTab
             currentUser={currentUser}
@@ -305,6 +345,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             cars={cars}
             carLocations={carLocationsMap}
             settings={settings}
+            onCarLocationUpdated={handleCarLocationUpdated}
           />
         )}
 
@@ -348,6 +389,8 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             carLocations={carLocationsMap}
             locationRequests={locationRequests}
             settings={settings}
+            isMaximized={adminMaximized}
+            onToggleMaximize={() => setAdminMaximized((v) => !v)}
             onRefresh={refreshAll}
           />
         )}
