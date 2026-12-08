@@ -253,7 +253,7 @@ export function CandyRouteMap({
               )}
             </div>
             <p className="text-[11px] text-indigo-100 mt-0.5 truncate">
-              Tap any profile on the path to view details below
+              Tap any profile on the path to view details
             </p>
           </div>
 
