@@ -61,6 +61,7 @@ interface HomeTabProps {
   cars: Car[];
   carLocations: Record<string, CarLocation>;
   settings: TripSettings;
+  onCarLocationUpdated?: (loc: CarLocation) => void;
 }
 
 export function HomeTab({
@@ -73,10 +74,12 @@ export function HomeTab({
   cars,
   carLocations,
   settings,
+  onCarLocationUpdated,
 }: HomeTabProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [popupStopId, setPopupStopId] = useState<string | null>(null);
+  const [focusedCarId, setFocusedCarId] = useState<string | null>(null);
   const [mapMode, setMapMode] = useState<"candy" | "gps">("candy");
   const [mapExpanded, setMapExpanded] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -214,6 +217,7 @@ export function HomeTab({
           car={myHeadCar}
           currentLocation={carLocations[myHeadCar.id]}
           userId={currentUser.id}
+          onLocationUpdated={onCarLocationUpdated}
         />
       )}
 
@@ -285,7 +289,7 @@ export function HomeTab({
         })}
       </div>
 
-      {/* Live Convoy Cars Strip */}
+      {/* Live Convoy Cars Strip (Tappable to Locate Car on Map) */}
       {cars.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
           {cars.map((car) => {
@@ -293,27 +297,60 @@ export function HomeTab({
             const head = car.head_user_id
               ? profilesById[car.head_user_id]
               : undefined;
-            const isLive = Boolean(loc?.is_tracking && loc?.lat != null);
+            const hasPin = Boolean(loc?.lat != null && loc?.lng != null);
+            const isLive = Boolean(loc?.is_tracking && hasPin);
+            const isMyCarHead = car.head_user_id === currentUser.id;
             return (
-              <div
+              <button
                 key={car.id}
-                className="shrink-0 flex items-center gap-2 rounded-2xl bg-white border border-slate-200 px-3 py-2 shadow-xs"
+                type="button"
+                onClick={() => {
+                  if (hasPin) {
+                    setFocusedCarId(car.id);
+                    setMapMode("gps");
+                  }
+                }}
+                className={`shrink-0 flex items-center gap-2 rounded-2xl bg-white border px-3 py-2 shadow-xs text-left transition ${
+                  focusedCarId === car.id && mapMode === "gps"
+                    ? "border-blue-500 ring-2 ring-blue-500/20"
+                    : hasPin
+                    ? "border-emerald-200 hover:border-emerald-400 active:scale-95"
+                    : "border-slate-200"
+                }`}
               >
                 <span
-                  className={`h-2.5 w-2.5 rounded-full ${
-                    isLive ? "bg-emerald-500 animate-pulse" : "bg-slate-300"
-                  }`}
-                />
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] text-white"
+                  style={{ backgroundColor: car.color }}
+                >
+                  🚗
+                </span>
                 <div>
-                  <p className="text-[11px] font-bold text-slate-900 leading-tight">
-                    {car.name}
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-[11px] font-bold text-slate-900 leading-tight">
+                      {car.name}
+                    </p>
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isLive
+                          ? "bg-emerald-500 animate-pulse"
+                          : hasPin
+                          ? "bg-amber-400"
+                          : "bg-slate-300"
+                      }`}
+                    />
+                  </div>
                   <p className="text-[10px] text-slate-500 leading-tight">
-                    Head: {head?.display_name || "Unassigned"}{" "}
-                    {isLive ? "• Live GPS" : "• Offline"}
+                    Head: {head?.display_name || "Unassigned"} •{" "}
+                    {isLive
+                      ? "Live GPS (Tap to track)"
+                      : hasPin
+                      ? "Pinned (Tap to view)"
+                      : isMyCarHead
+                      ? "Tap Share GPS above ↑"
+                      : "Waiting for GPS"}
                   </p>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -352,10 +389,16 @@ export function HomeTab({
         <CandyRouteMap
           stops={filteredStops}
           menuItems={menuItems}
+          cars={cars}
+          carLocations={carLocations}
+          profilesById={profilesById}
           selectedStopId={effectiveSelectedStopId}
           activeStopId={defaultActiveStop?.id ?? null}
           onSelectStop={handleSelectStop}
-          onOpenGpsMap={() => setMapMode("gps")}
+          onOpenGpsMap={(carId) => {
+            if (carId) setFocusedCarId(carId);
+            setMapMode("gps");
+          }}
           mapExpanded={mapExpanded}
           onToggleMapSize={() => setMapExpanded((v) => !v)}
         />
@@ -373,6 +416,7 @@ export function HomeTab({
             carLocations={carLocations}
             profilesById={profilesById}
             selectedStopId={effectiveSelectedStopId}
+            focusedCarId={focusedCarId}
             onSelectStop={handleSelectStop}
           />
           <button
