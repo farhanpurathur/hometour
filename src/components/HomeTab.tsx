@@ -1,17 +1,13 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useMemo, useState } from "react";
 import {
   Camera,
   Clock,
   ExternalLink,
-  Map as MapIcon,
   MapPin,
-  Maximize2,
-  Minimize2,
   Navigation,
-  Sparkles,
+  Route,
   Utensils,
   X,
 } from "lucide-react";
@@ -42,15 +38,6 @@ import { CarHeadTracker } from "@/components/CarHeadTracker";
 import { CandyRouteMap } from "@/components/CandyRouteMap";
 import type { StopWithDetails } from "@/components/TourMap";
 
-const TourMap = dynamic(() => import("@/components/TourMap"), {
-  ssr: false,
-  loading: () => (
-    <div className="h-full w-full min-h-[260px] rounded-3xl bg-slate-200 animate-pulse flex items-center justify-center text-xs text-slate-500">
-      Loading live map...
-    </div>
-  ),
-});
-
 interface HomeTabProps {
   currentUser: Profile;
   profiles: Profile[];
@@ -62,6 +49,7 @@ interface HomeTabProps {
   carLocations: Record<string, CarLocation>;
   settings: TripSettings;
   onCarLocationUpdated?: (loc: CarLocation) => void;
+  onOpenRealMap?: (opts?: { carId?: string; stopId?: string }) => void;
 }
 
 export function HomeTab({
@@ -75,12 +63,11 @@ export function HomeTab({
   carLocations,
   settings,
   onCarLocationUpdated,
+  onOpenRealMap,
 }: HomeTabProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [popupStopId, setPopupStopId] = useState<string | null>(null);
-  const [focusedCarId, setFocusedCarId] = useState<string | null>(null);
-  const [mapMode, setMapMode] = useState<"candy" | "gps">("candy");
   const [mapExpanded, setMapExpanded] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
@@ -306,14 +293,11 @@ export function HomeTab({
                 type="button"
                 onClick={() => {
                   if (hasPin) {
-                    setFocusedCarId(car.id);
-                    setMapMode("gps");
+                    onOpenRealMap?.({ carId: car.id });
                   }
                 }}
                 className={`shrink-0 flex items-center gap-2 rounded-2xl bg-white border px-3 py-2 shadow-xs text-left transition ${
-                  focusedCarId === car.id && mapMode === "gps"
-                    ? "border-blue-500 ring-2 ring-blue-500/20"
-                    : hasPin
+                  hasPin
                     ? "border-emerald-200 hover:border-emerald-400 active:scale-95"
                     : "border-slate-200"
                 }`}
@@ -356,86 +340,20 @@ export function HomeTab({
         </div>
       )}
 
-      {/* View Switcher: Candy Crush Stage Route (Default First View) vs Live GPS Map */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/80 p-1">
-        <button
-          type="button"
-          onClick={() => setMapMode("candy")}
-          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
-            mapMode === "candy"
-              ? "bg-white text-indigo-700 shadow-sm"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          Stage Route
-        </button>
-        <button
-          type="button"
-          onClick={() => setMapMode("gps")}
-          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
-            mapMode === "gps"
-              ? "bg-white text-emerald-700 shadow-sm"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <MapIcon className="h-3.5 w-3.5" />
-          Live GPS Map
-        </button>
-      </div>
-
-      {/* First View: Candy Crush-Style Stage Map */}
-      {mapMode === "candy" ? (
-        <CandyRouteMap
-          stops={filteredStops}
-          menuItems={menuItems}
-          cars={cars}
-          carLocations={carLocations}
-          profilesById={profilesById}
-          selectedStopId={effectiveSelectedStopId}
-          activeStopId={defaultActiveStop?.id ?? null}
-          onSelectStop={handleSelectStop}
-          onOpenGpsMap={(carId) => {
-            if (carId) setFocusedCarId(carId);
-            setMapMode("gps");
-          }}
-          mapExpanded={mapExpanded}
-          onToggleMapSize={() => setMapExpanded((v) => !v)}
-        />
-      ) : (
-        <div
-          className={`relative transition-[height] duration-300 ${
-            mapExpanded
-              ? "h-[560px] sm:h-[600px]"
-              : "h-[400px] sm:h-[440px]"
-          }`}
-        >
-          <TourMap
-            stops={filteredStops}
-            cars={cars}
-            carLocations={carLocations}
-            profilesById={profilesById}
-            selectedStopId={effectiveSelectedStopId}
-            focusedCarId={focusedCarId}
-            onSelectStop={handleSelectStop}
-          />
-          <button
-            type="button"
-            onClick={() => setMapExpanded((v) => !v)}
-            className="absolute bottom-3 left-3 z-[400] inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-md border border-slate-200 backdrop-blur"
-          >
-            {mapExpanded ? (
-              <>
-                <Minimize2 className="h-3.5 w-3.5" /> Compact map
-              </>
-            ) : (
-              <>
-                <Maximize2 className="h-3.5 w-3.5" /> Expand map
-              </>
-            )}
-          </button>
-        </div>
-      )}
+      {/* Main Dashboard View: Candy Crush-Style Stage Route Map */}
+      <CandyRouteMap
+        stops={filteredStops}
+        menuItems={menuItems}
+        cars={cars}
+        carLocations={carLocations}
+        profilesById={profilesById}
+        selectedStopId={effectiveSelectedStopId}
+        activeStopId={defaultActiveStop?.id ?? null}
+        onSelectStop={handleSelectStop}
+        onOpenGpsMap={(carId) => onOpenRealMap?.({ carId })}
+        mapExpanded={mapExpanded}
+        onToggleMapSize={() => setMapExpanded((v) => !v)}
+      />
 
       {/* Compact Next / Active Stop Quick Strip Beneath Map */}
       {!defaultActiveStop ? (
@@ -639,7 +557,21 @@ export function HomeTab({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {hasCoords && onOpenRealMap && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sid = stop.id;
+                            setPopupStopId(null);
+                            onOpenRealMap({ stopId: sid });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-emerald-700"
+                        >
+                          <Route className="h-3 w-3" />
+                          Route
+                        </button>
+                      )}
                       {viewUrl && (
                         <a
                           href={viewUrl}
