@@ -52,6 +52,7 @@ export default function TourMap({
     (s) => typeof s.lat === "number" && typeof s.lng === "number"
   );
 
+  // Initialize Leaflet map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
@@ -73,12 +74,19 @@ export default function TourMap({
     carMarkersRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
+    const resizeObserver = new ResizeObserver(() => {
+      map.invalidateSize();
+    });
+    resizeObserver.observe(containerRef.current);
+
     return () => {
+      resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
+  // Render stops & OSRM route whenever stops or selection changes
   useEffect(() => {
     const map = mapRef.current;
     const layers = layersRef.current;
@@ -128,6 +136,7 @@ export default function TourMap({
       marker.on("click", () => onSelectStop(stop.id));
     });
 
+    // Fetch OSRM driving route if >= 2 stops
     let cancelled = false;
     async function loadRoute() {
       if (mappableStops.length < 2) {
@@ -165,6 +174,7 @@ export default function TourMap({
           totalDurationMin: durationMin,
         });
       } catch {
+        // Fallback straight dashed line + haversine ETA
         if (cancelled) return;
         const pts: [number, number][] = mappableStops.map((s) => [
           s.lat!,
@@ -202,6 +212,7 @@ export default function TourMap({
     };
   }, [mappableStops.map((s) => `${s.id}:${s.lat}:${s.lng}:${s.status}`).join("|"), selectedStopId]);
 
+  // Fit bounds when stops change initially
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -220,6 +231,7 @@ export default function TourMap({
     }
   }, [mappableStops.length]);
 
+  // Pan to selected stop when tapped from list
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !selectedStopId) return;
@@ -229,6 +241,7 @@ export default function TourMap({
     }
   }, [selectedStopId]);
 
+  // Render live Car Head GPS markers
   useEffect(() => {
     const carMarkers = carMarkersRef.current;
     if (!carMarkers) return;
@@ -307,6 +320,7 @@ export default function TourMap({
     <div className="relative w-full h-full rounded-3xl overflow-hidden border border-slate-200 bg-slate-100 shadow-sm">
       <div ref={containerRef} className="w-full h-full min-h-[260px]" />
 
+      {/* Top floating route summary pill */}
       {routeSummary && (
         <div className="pointer-events-none absolute top-3 left-3 z-[400] flex flex-wrap items-center gap-1.5">
           <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-slate-950/85 px-3 py-1.5 text-[11px] font-semibold text-white backdrop-blur-md shadow-lg">
@@ -322,6 +336,7 @@ export default function TourMap({
         </div>
       )}
 
+      {/* Map action buttons */}
       <div className="absolute top-3 right-3 z-[400] flex flex-col gap-2">
         <button
           type="button"
