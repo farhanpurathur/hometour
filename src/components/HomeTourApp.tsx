@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Camera,
+  Home as HomeIcon,
   Map as MapIcon,
   MessageCircle,
   Shield,
@@ -23,13 +24,14 @@ import type {
   TripSettings,
 } from "@/lib/types";
 import { HomeTab } from "@/components/HomeTab";
+import { MapTab } from "@/components/MapTab";
 import { ChatTab } from "@/components/ChatTab";
 import { UploadTab } from "@/components/UploadTab";
 import { ProfileTab } from "@/components/ProfileTab";
 import { AdminTab } from "@/components/AdminTab";
 import { AiAssistantDrawer } from "@/components/AiAssistantDrawer";
 
-type TabKey = "home" | "chat" | "upload" | "profile" | "admin";
+type TabKey = "home" | "map" | "chat" | "upload" | "profile" | "admin";
 
 export interface InitialAppData {
   currentUser: Profile;
@@ -65,6 +67,17 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
   const [settings, setSettings] = useState<TripSettings>(initial.settings);
   const [unreadChat, setUnreadChat] = useState(0);
   const [adminMaximized, setAdminMaximized] = useState(false);
+  const [mapFocusCarId, setMapFocusCarId] = useState<string | null>(null);
+  const [mapTargetStopId, setMapTargetStopId] = useState<string | null>(null);
+
+  const handleOpenRealMap = useCallback(
+    (opts?: { carId?: string; stopId?: string }) => {
+      if (opts?.carId !== undefined) setMapFocusCarId(opts.carId || null);
+      if (opts?.stopId !== undefined) setMapTargetStopId(opts.stopId || null);
+      setActiveTab("map");
+    },
+    []
+  );
 
   const handleCarLocationUpdated = useCallback((row: CarLocation) => {
     setCarLocationsList((prev) => {
@@ -262,7 +275,8 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
     icon: React.ReactNode;
     badge?: number;
   }> = [
-    { key: "home", label: "Home", icon: <MapIcon className="h-5 w-5" /> },
+    { key: "home", label: "Home", icon: <HomeIcon className="h-5 w-5" /> },
+    { key: "map", label: "Map", icon: <MapIcon className="h-5 w-5" /> },
     {
       key: "chat",
       label: "Chat",
@@ -346,6 +360,20 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             carLocations={carLocationsMap}
             settings={settings}
             onCarLocationUpdated={handleCarLocationUpdated}
+            onOpenRealMap={handleOpenRealMap}
+          />
+        )}
+
+        {activeTab === "map" && (
+          <MapTab
+            profiles={profiles}
+            stops={stops}
+            stopHosts={stopHosts}
+            cars={cars}
+            carLocations={carLocationsMap}
+            settings={settings}
+            initialFocusedCarId={mapFocusCarId}
+            initialTargetStopId={mapTargetStopId}
           />
         )}
 
@@ -417,7 +445,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
                 }`}
               >
                 <div
-                  className={`relative flex h-8 w-12 items-center justify-center rounded-full transition ${
+                  className={`relative flex h-8 w-10 items-center justify-center rounded-full transition ${
                     active ? "bg-slate-950 text-white shadow-xs" : ""
                   }`}
                 >
