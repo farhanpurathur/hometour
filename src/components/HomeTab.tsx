@@ -76,6 +76,7 @@ export function HomeTab({
 }: HomeTabProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [popupStopId, setPopupStopId] = useState<string | null>(null);
   const [mapMode, setMapMode] = useState<"candy" | "gps">("candy");
   const [mapExpanded, setMapExpanded] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -143,20 +144,20 @@ export function HomeTab({
     return defaultActiveStop?.id ?? null;
   }, [selectedStopId, filteredStops, defaultActiveStop]);
 
-  const selectedStopIndex = useMemo(
-    () => filteredStops.findIndex((s) => s.id === effectiveSelectedStopId),
-    [filteredStops, effectiveSelectedStopId]
+  const popupStopIndex = useMemo(
+    () =>
+      popupStopId
+        ? filteredStops.findIndex((s) => s.id === popupStopId)
+        : -1,
+    [filteredStops, popupStopId]
   );
 
-  const selectedStop =
-    selectedStopIndex >= 0 ? filteredStops[selectedStopIndex] : null;
+  const popupStop =
+    popupStopIndex >= 0 ? filteredStops[popupStopIndex] : null;
 
   function handleSelectStop(id: string) {
     setSelectedStopId(id);
-    requestAnimationFrame(() => {
-      const el = document.getElementById("selected-stop-details");
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    });
+    setPopupStopId(id);
   }
 
   const activeLeadCarLocation = useMemo(() => {
@@ -392,10 +393,10 @@ export function HomeTab({
         </div>
       )}
 
-      {/* Single Selected / Active Next Stop Details Card Beneath the Map */}
-      {!selectedStop ? (
-        <div className="rounded-3xl bg-white border border-slate-200 p-8 text-center">
-          <MapPin className="h-8 w-8 text-slate-300 mx-auto mb-2" />
+      {/* Compact Next / Active Stop Quick Strip Beneath Map */}
+      {!defaultActiveStop ? (
+        <div className="rounded-3xl bg-white border border-slate-200 p-6 text-center">
+          <MapPin className="h-7 w-7 text-slate-300 mx-auto mb-1.5" />
           <p className="text-sm font-semibold text-slate-700">
             No stops scheduled for this filter
           </p>
@@ -404,9 +405,49 @@ export function HomeTab({
           </p>
         </div>
       ) : (
+        <button
+          type="button"
+          onClick={() => handleSelectStop(defaultActiveStop.id)}
+          className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white border border-slate-200 px-3.5 py-2.5 text-left shadow-xs hover:border-blue-400 active:scale-[0.99] transition"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide text-white ${
+                defaultActiveStop.status === "current"
+                  ? "bg-emerald-600"
+                  : "bg-rose-600"
+              }`}
+            >
+              {defaultActiveStop.status === "current"
+                ? "🚗 Live Now"
+                : "🚗 Next Stop"}
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 truncate">
+                {defaultActiveStop.title ||
+                  defaultActiveStop.hosts.map((h) => h.display_name).join(" & ") ||
+                  "Active House"}
+              </p>
+              <p className="text-[10px] text-slate-500 truncate">
+                Day {defaultActiveStop.day_number}
+                {defaultActiveStop.planned_time_label
+                  ? ` • ${defaultActiveStop.planned_time_label}`
+                  : ""}
+                {" • Tap any profile on map for details"}
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-xl bg-slate-950 px-2.5 py-1 text-[10px] font-bold text-white">
+            Details
+          </span>
+        </button>
+      )}
+
+      {/* House Details Pop-up Modal (opened when tapping a profile/stop on the map) */}
+      {popupStop &&
         (() => {
-          const stop = selectedStop;
-          const idx = selectedStopIndex;
+          const stop = popupStop;
+          const idx = popupStopIndex;
           const stopMenu = menuItems
             .filter((m) => m.stop_id === stop.id)
             .sort((a, b) => a.sort_order - b.sort_order);
@@ -432,14 +473,14 @@ export function HomeTab({
           const isDefaultTarget = stop.id === defaultActiveStop?.id;
           const statusBadge =
             stop.status === "current"
-              ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+              ? "bg-emerald-400/20 text-emerald-200 border-emerald-300/40"
               : stop.status === "completed"
-              ? "bg-slate-100 text-slate-600 border-slate-200"
+              ? "bg-white/15 text-slate-200 border-white/25"
               : stop.status === "skipped"
-              ? "bg-amber-100 text-amber-800 border-amber-200"
+              ? "bg-amber-400/20 text-amber-200 border-amber-300/40"
               : isDefaultTarget
-              ? "bg-rose-100 text-rose-800 border-rose-200"
-              : "bg-sky-50 text-sky-700 border-sky-200";
+              ? "bg-rose-500/25 text-rose-100 border-rose-300/40"
+              : "bg-sky-400/20 text-sky-100 border-sky-300/40";
 
           const statusLabel =
             stop.status === "current"
@@ -448,212 +489,238 @@ export function HomeTab({
               ? "Next Stop"
               : stop.status;
 
+          const houseHeading =
+            stop.title ||
+            stop.hosts.map((h) => h.display_name).join(" & ") ||
+            `Stop #${idx + 1}`;
+
           return (
             <div
-              id="selected-stop-details"
-              className="rounded-3xl bg-white p-4 border-2 border-blue-500/80 ring-2 ring-blue-500/10 shadow-md"
+              className="fixed inset-0 z-[1000] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+              onClick={() => setPopupStopId(null)}
             >
-              {/* Top meta row */}
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-slate-950 px-2 text-[11px] font-bold text-white">
-                    #{idx + 1} / {filteredStops.length}
-                  </span>
-                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
-                    Day {stop.day_number}
-                  </span>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${statusBadge}`}
+              <div
+                id="selected-stop-details"
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md max-h-[85dvh] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl flex flex-col overflow-hidden pb-safe"
+              >
+                {/* Pop-up Header */}
+                <div className="flex items-start justify-between gap-2 bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900 px-4 py-3.5 text-white shrink-0">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white text-slate-950 px-1.5 text-[10px] font-black">
+                        #{idx + 1}/{filteredStops.length}
+                      </span>
+                      <span className="rounded-full bg-indigo-500/40 border border-indigo-300/30 px-2 py-0.5 text-[10px] font-bold text-indigo-100">
+                        Day {stop.day_number}
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${statusBadge}`}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <h4 className="mt-1.5 text-sm font-extrabold truncate">
+                      {houseHeading}
+                    </h4>
+                    {stop.planned_time_label && (
+                      <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-300">
+                        <Clock className="h-3 w-3" />
+                        {stop.planned_time_label}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPopupStopId(null)}
+                    className="rounded-full bg-white/15 p-1.5 text-white hover:bg-white/25 shrink-0"
+                    aria-label="Close house details"
                   >
-                    {statusLabel}
-                  </span>
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
 
-                {stop.planned_time_label && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 shrink-0">
-                    <Clock className="h-3 w-3" />
-                    {stop.planned_time_label}
-                  </span>
-                )}
-              </div>
-
-              {/* Host student(s) photo & name */}
-              <div className="flex flex-wrap items-center gap-3">
-                {stop.hosts.length > 0 ? (
-                  stop.hosts.map((host) => (
-                    <div key={host.id} className="flex items-center gap-2.5">
-                      {host.avatar_url ? (
-                        <img
-                          src={host.avatar_url}
-                          alt={host.display_name}
-                          className="h-12 w-12 rounded-2xl object-cover border border-slate-200 bg-slate-100"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white font-bold text-base">
-                          {host.display_name.slice(0, 2).toUpperCase()}
-                        </div>
-                      )}
-                      <div>
-                        <p className="text-sm font-bold text-slate-900">
-                          {host.display_name}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          @{host.username}
-                        </p>
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-sm font-bold text-slate-900">
-                    {stop.title || `Stop #${idx + 1}`}
-                  </p>
-                )}
-              </div>
-
-              {stop.title && stop.hosts.length > 0 && (
-                <p className="mt-2 text-xs font-semibold text-slate-700">
-                  🏠 {stop.title}
-                </p>
-              )}
-
-              {/* Distance, Arriving Time (ETA), & Google Maps Buttons */}
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 p-2.5 border border-slate-100">
-                <div className="text-[11px] text-slate-600">
-                  {eta ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-slate-900">
-                        {formatDistance(eta.km)}
-                      </span>
-                      <span>•</span>
-                      <span>{formatDurationMinutes(eta.mins)} drive</span>
-                      <span>•</span>
-                      <span className="font-semibold text-emerald-700">
-                        Arriving ~{estimateArrivalClock(eta.mins)}
-                      </span>
-                    </div>
-                  ) : hasCoords ? (
-                    <span>
-                      Pin: {stop.lat!.toFixed(4)}, {stop.lng!.toFixed(4)}
-                    </span>
-                  ) : (
-                    <span>Location coordinates pending</span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  {viewUrl && (
-                    <a
-                      href={viewUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 border border-slate-200 hover:bg-slate-100"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      Maps
-                    </a>
-                  )}
-                  {navUrl && (
-                    <a
-                      href={navUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-blue-700"
-                    >
-                      <Navigation className="h-3 w-3" />
-                      Directions
-                    </a>
-                  )}
-                </div>
-              </div>
-
-              {/* Menu & Type of Foods Served */}
-              <div className="mt-3 pt-3 border-t border-slate-100">
-                <div className="flex items-center gap-1.5 mb-2">
-                  <Utensils className="h-3.5 w-3.5 text-amber-600" />
-                  <span className="text-xs font-bold text-slate-800">
-                    Menu Served Here
-                  </span>
-                </div>
-                {stopMenu.length === 0 ? (
-                  <p className="text-[11px] text-slate-400">
-                    Menu not added yet by Admin.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {stopMenu.map((item) => {
-                      const icon = getFoodIcon(item.icon_key);
-                      const diet = DIETARY_LABELS[item.dietary];
-                      return (
-                        <div
-                          key={item.id}
-                          className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50/80 px-2.5 py-1.5"
-                        >
-                          <span className="text-base leading-none">
-                            {icon.emoji}
-                          </span>
-                          <div className="leading-tight">
-                            <p className="text-xs font-semibold text-slate-900">
-                              {item.name}
-                            </p>
-                            <div className="flex items-center gap-1 mt-0.5">
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${diet.dotClass}`}
-                              />
-                              <span className="text-[10px] text-slate-500">
-                                {FOOD_TYPE_LABELS[item.food_type]} •{" "}
-                                {diet.label}
-                              </span>
+                {/* Scrollable Pop-up Body */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                  {/* Host student(s) photo & name */}
+                  {stop.hosts.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      {stop.hosts.map((host) => (
+                        <div key={host.id} className="flex items-center gap-2.5">
+                          {host.avatar_url ? (
+                            <img
+                              src={host.avatar_url}
+                              alt={host.display_name}
+                              className="h-12 w-12 rounded-2xl object-cover border border-slate-200 bg-slate-100"
+                            />
+                          ) : (
+                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white font-bold text-base">
+                              {host.display_name.slice(0, 2).toUpperCase()}
                             </div>
+                          )}
+                          <div>
+                            <p className="text-sm font-bold text-slate-900">
+                              {host.display_name}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              @{host.username}
+                            </p>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                      ))}
+                    </div>
+                  )}
 
-              {/* House Photos Gallery */}
-              {stopPhotos.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-slate-100">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                      <Camera className="h-3.5 w-3.5 text-indigo-600" />
-                      House Pics ({stopPhotos.length})
-                    </span>
+                  {/* Distance, Arriving Time (ETA), & Google Maps Buttons */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 p-3 border border-slate-100">
+                    <div className="text-[11px] text-slate-600">
+                      {eta ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">
+                            {formatDistance(eta.km)}
+                          </span>
+                          <span>•</span>
+                          <span>{formatDurationMinutes(eta.mins)} drive</span>
+                          <span>•</span>
+                          <span className="font-semibold text-emerald-700">
+                            Arriving ~{estimateArrivalClock(eta.mins)}
+                          </span>
+                        </div>
+                      ) : hasCoords ? (
+                        <span>
+                          Pin: {stop.lat!.toFixed(4)}, {stop.lng!.toFixed(4)}
+                        </span>
+                      ) : (
+                        <span>Location coordinates pending</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {viewUrl && (
+                        <a
+                          href={viewUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 border border-slate-200 hover:bg-slate-100"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Maps
+                        </a>
+                      )}
+                      {navUrl && (
+                        <a
+                          href={navUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-xs hover:bg-blue-700"
+                        >
+                          <Navigation className="h-3 w-3" />
+                          Directions
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-                    {stopPhotos.map((photo) => (
-                      <button
-                        key={photo.id}
-                        type="button"
-                        onClick={() => setLightboxUrl(photo.cloudinary_url)}
-                        className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 h-20 w-24 bg-slate-100 active:scale-95 transition"
-                      >
-                        <img
-                          src={photo.cloudinary_url}
-                          alt={photo.caption || "House photo"}
-                          className="h-full w-full object-cover"
-                        />
-                      </button>
-                    ))}
+
+                  {/* Menu & Type of Foods Served */}
+                  <div className="pt-3 border-t border-slate-100">
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <Utensils className="h-3.5 w-3.5 text-amber-600" />
+                      <span className="text-xs font-bold text-slate-800">
+                        Menu Served Here
+                      </span>
+                    </div>
+                    {stopMenu.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">
+                        Menu not added yet by Admin.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {stopMenu.map((item) => {
+                          const icon = getFoodIcon(item.icon_key);
+                          const diet = DIETARY_LABELS[item.dietary];
+                          return (
+                            <div
+                              key={item.id}
+                              className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50/80 px-2.5 py-1.5"
+                            >
+                              <span className="text-base leading-none">
+                                {icon.emoji}
+                              </span>
+                              <div className="leading-tight">
+                                <p className="text-xs font-semibold text-slate-900">
+                                  {item.name}
+                                </p>
+                                <div className="flex items-center gap-1 mt-0.5">
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${diet.dotClass}`}
+                                  />
+                                  <span className="text-[10px] text-slate-500">
+                                    {FOOD_TYPE_LABELS[item.food_type]} •{" "}
+                                    {diet.label}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
+
+                  {/* House Photos Gallery */}
+                  {stopPhotos.length > 0 && (
+                    <div className="pt-3 border-t border-slate-100">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                          <Camera className="h-3.5 w-3.5 text-indigo-600" />
+                          House Pics ({stopPhotos.length})
+                        </span>
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                        {stopPhotos.map((photo) => (
+                          <button
+                            key={photo.id}
+                            type="button"
+                            onClick={() => setLightboxUrl(photo.cloudinary_url)}
+                            className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 h-20 w-24 bg-slate-100 active:scale-95 transition"
+                          >
+                            <img
+                              src={photo.cloudinary_url}
+                              alt={photo.caption || "House photo"}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {stop.notes && (
+                    <p className="text-[11px] text-slate-500 italic">
+                      Note: {stop.notes}
+                    </p>
+                  )}
                 </div>
-              )}
 
-              {stop.notes && (
-                <p className="mt-2.5 text-[11px] text-slate-500 italic">
-                  Note: {stop.notes}
-                </p>
-              )}
+                {/* Pop-up Footer */}
+                <div className="border-t border-slate-100 px-4 py-3 bg-slate-50 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPopupStopId(null)}
+                    className="w-full rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
             </div>
           );
-        })()
-      )}
+        })()}
 
       {/* Photo Lightbox */}
       {lightboxUrl && (
         <div
-          className="fixed inset-0 z-[1000] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[1100] bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setLightboxUrl(null)}
         >
           <button
