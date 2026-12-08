@@ -22,16 +22,27 @@ import {
   FOOD_TYPE_LABELS,
   getFoodIcon,
 } from "@/lib/food-icons";
-import type { DietaryType, FoodType, MenuItem, Profile } from "@/lib/types";
+import type {
+  Car,
+  CarLocation,
+  DietaryType,
+  FoodType,
+  MenuItem,
+  Profile,
+} from "@/lib/types";
+import { haversineKm } from "@/lib/map-utils";
 import type { StopWithDetails } from "@/components/TourMap";
 
 interface CandyRouteMapProps {
   stops: StopWithDetails[];
   menuItems: MenuItem[];
+  cars?: Car[];
+  carLocations?: Record<string, CarLocation>;
+  profilesById?: Record<string, Profile>;
   selectedStopId: string | null;
   activeStopId: string | null;
   onSelectStop: (stopId: string) => void;
-  onOpenGpsMap: () => void;
+  onOpenGpsMap: (carId?: string) => void;
   mapExpanded: boolean;
   onToggleMapSize: () => void;
 }
@@ -70,6 +81,9 @@ const DAY_THEMES = [
 export function CandyRouteMap({
   stops,
   menuItems,
+  cars = [],
+  carLocations = {},
+  profilesById = {},
   selectedStopId,
   activeStopId,
   onSelectStop,
@@ -80,6 +94,40 @@ export function CandyRouteMap({
   const [menuStageId, setMenuStageId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+
+  const carsByNearestStopId = useMemo(() => {
+    const map: Record<string, Array<{ car: Car; isLive: boolean; headName: string }>> = {};
+    const mappable = stops.filter((s) => s.lat != null && s.lng != null);
+
+    cars.forEach((car) => {
+      const loc = carLocations[car.id];
+      if (!loc || loc.lat == null || loc.lng == null) return;
+      const headName = car.head_user_id
+        ? profilesById[car.head_user_id]?.display_name || "Head"
+        : "Head";
+
+      let targetStopId = activeStopId ?? stops[0]?.id;
+      if (mappable.length > 0) {
+        let bestKm = Infinity;
+        for (const st of mappable) {
+          const d = haversineKm(loc.lat, loc.lng, st.lat!, st.lng!);
+          if (d < bestKm) {
+            bestKm = d;
+            targetStopId = st.id;
+          }
+        }
+      }
+      if (!targetStopId) return;
+      if (!map[targetStopId]) map[targetStopId] = [];
+      map[targetStopId].push({
+        car,
+        isLive: Boolean(loc.is_tracking),
+        headName,
+      });
+    });
+
+    return map;
+  }, [cars, carLocations, profilesById, stops, activeStopId]);
 
   const stages = useMemo(() => {
     return stops.map((s, idx) => {
@@ -259,7 +307,7 @@ export function CandyRouteMap({
 
           <button
             type="button"
-            onClick={onOpenGpsMap}
+            onClick={() => onOpenGpsMap()}
             className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white text-indigo-700 px-2.5 py-1.5 text-[11px] font-bold shadow-sm active:scale-95 transition"
           >
             <Navigation className="h-3 w-3" />
@@ -551,6 +599,35 @@ export function CandyRouteMap({
                           </span>
                         )}
                       </button>
+
+                      {/* Live / Pinned Convoy Cars near this stage */}
+                      {(carsByNearestStopId[stage.id] || []).length > 0 && (
+                        <div className="mt-1 flex flex-wrap justify-center gap-1">
+                          {(carsByNearestStopId[stage.id] || []).map(
+                            ({ car, isLive, headName }) => (
+                              <button
+                                key={car.id}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenGpsMap(car.id);
+                                }}
+                                title={`${car.name} • Head: ${headName}`}
+                                style={{ backgroundColor: car.color }}
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-extrabold text-white shadow border border-white active:scale-95"
+                              >
+                                <span>🚗</span>
+                                <span className="max-w-[64px] truncate">
+                                  {car.name}
+                                </span>
+                                {isLive && (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 animate-ping" />
+                                )}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      )}
 
                       {/* Stars under completed stage */}
                       {isDone && (
