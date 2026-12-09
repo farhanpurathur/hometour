@@ -31,6 +31,7 @@ import { ProfileTab } from "@/components/ProfileTab";
 import { AdminTab } from "@/components/AdminTab";
 import { AiAssistantDrawer } from "@/components/AiAssistantDrawer";
 import { usePersistentGps } from "@/lib/use-persistent-gps";
+import { optimizeCloudinaryImageUrl } from "@/lib/cloudinary-client";
 
 type TabKey = "home" | "map" | "chat" | "upload" | "profile" | "admin";
 
@@ -124,6 +125,110 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
     [locationRequests]
   );
 
+  const handleMessageUpsert = useCallback((msg: ChatMessage) => {
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === msg.id);
+      if (idx === -1) return [...prev, msg];
+      const next = [...prev];
+      next[idx] = msg;
+      return next;
+    });
+  }, []);
+
+  const handlePrependOlderMessages = useCallback((older: ChatMessage[]) => {
+    if (older.length === 0) return;
+    setMessages((prev) => {
+      const seen = new Set(prev.map((m) => m.id));
+      const uniqueOlder = older.filter((m) => !seen.has(m.id));
+      return [...uniqueOlder, ...prev];
+    });
+  }, []);
+
+  const handleReactionUpsert = useCallback((reaction: ChatReaction) => {
+    setReactions((prev) =>
+      prev.some((r) => r.id === reaction.id) ? prev : [...prev, reaction]
+    );
+  }, []);
+
+  const handleReactionRemove = useCallback((reactionId: string) => {
+    setReactions((prev) => prev.filter((r) => r.id !== reactionId));
+  }, []);
+
+  const handlePhotoAdded = useCallback((photo: PhotoItem) => {
+    setPhotos((prev) =>
+      prev.some((p) => p.id === photo.id) ? prev : [photo, ...prev]
+    );
+  }, []);
+
+  const handlePhotoRemoved = useCallback((photoId: string) => {
+    setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+  }, []);
+
+  const refreshSchedule = useCallback(async () => {
+    const supabase = createClient();
+    const [sRes, shRes, mRes, tsRes] = await Promise.all([
+      supabase
+        .from("stops")
+        .select("*")
+        .order("day_number")
+        .order("sort_order"),
+      supabase.from("stop_hosts").select("*"),
+      supabase.from("menu_items").select("*").order("sort_order"),
+      supabase.from("trip_settings").select("*").eq("id", 1).single(),
+    ]);
+    if (sRes.data) setStops(sRes.data);
+    if (shRes.data) setStopHosts(shRes.data);
+    if (mRes.data) setMenuItems(mRes.data);
+    if (tsRes.data) setSettings(tsRes.data);
+  }, []);
+
+  const refreshUsersAndRequests = useCallback(async () => {
+    const supabase = createClient();
+    const [pRes, lrRes] = await Promise.all([
+      supabase.from("profiles").select("*").order("display_name"),
+      supabase
+        .from("location_requests")
+        .select("*")
+        .order("created_at", { ascending: false }),
+    ]);
+    if (pRes.data) setProfiles(pRes.data);
+    if (lrRes.data) setLocationRequests(lrRes.data);
+  }, []);
+
+  const refreshCars = useCallback(async () => {
+    const supabase = createClient();
+    const [cRes, clRes] = await Promise.all([
+      supabase.from("cars").select("*").order("name"),
+      supabase.from("car_locations").select("*"),
+    ]);
+    if (cRes.data) setCars(cRes.data);
+    if (clRes.data) setCarLocationsList(clRes.data);
+  }, []);
+
+  const refreshPhotos = useCallback(async () => {
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("photos")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(120);
+    if (data) setPhotos(data);
+  }, []);
+
+  const refreshChat = useCallback(async () => {
+    const supabase = createClient();
+    const [cmRes, crRes] = await Promise.all([
+      supabase
+        .from("chat_messages")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(80),
+      supabase.from("chat_reactions").select("*"),
+    ]);
+    if (cmRes.data) setMessages(cmRes.data.slice().reverse());
+    if (crRes.data) setReactions(crRes.data);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     const supabase = createClient();
     const [
@@ -150,7 +255,8 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
       supabase
         .from("photos")
         .select("*")
-        .order("created_at", { ascending: false }),
+        .order("created_at", { ascending: false })
+        .limit(120),
       supabase.from("cars").select("*").order("name"),
       supabase.from("car_locations").select("*"),
       supabase
@@ -160,8 +266,8 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
       supabase
         .from("chat_messages")
         .select("*")
-        .order("created_at", { ascending: true })
-        .limit(200),
+        .order("created_at", { ascending: false })
+        .limit(80),
       supabase.from("chat_reactions").select("*"),
       supabase.from("trip_settings").select("*").eq("id", 1).single(),
     ]);
@@ -174,7 +280,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
     if (cRes.data) setCars(cRes.data);
     if (clRes.data) setCarLocationsList(clRes.data);
     if (lrRes.data) setLocationRequests(lrRes.data);
-    if (cmRes.data) setMessages(cmRes.data);
+    if (cmRes.data) setMessages(cmRes.data.slice().reverse());
     if (crRes.data) setReactions(crRes.data);
     if (tsRes.data) setSettings(tsRes.data);
   }, []);
@@ -233,61 +339,82 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "chat_reactions" },
-        () => {
-          supabase
-            .from("chat_reactions")
-            .select("*")
-            .then(({ data }) => {
-              if (data) setReactions(data);
-            });
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            const r = payload.new as ChatReaction;
+            if (r?.id) handleReactionUpsert(r);
+          } else if (payload.eventType === "DELETE") {
+            const old = payload.old as { id?: string };
+            if (old?.id) handleReactionRemove(old.id);
+          }
         }
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "stops" },
-        () => refreshAll()
+        () => refreshSchedule()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "location_requests" },
-        () => refreshAll()
+        () => refreshUsersAndRequests()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "cars" },
-        () => refreshAll()
+        () => refreshCars()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "profiles" },
-        () => refreshAll()
+        () => refreshUsersAndRequests()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "stop_hosts" },
-        () => refreshAll()
+        () => refreshSchedule()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "menu_items" },
-        () => refreshAll()
+        () => refreshSchedule()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "trip_settings" },
-        () => refreshAll()
+        () => refreshSchedule()
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "photos" },
-        () => refreshAll()
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            handlePhotoAdded(payload.new as PhotoItem);
+          } else if (payload.eventType === "DELETE") {
+            const old = payload.old as { id?: string };
+            if (old?.id) handlePhotoRemoved(old.id);
+          } else {
+            refreshPhotos();
+          }
+        }
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [activeTab, currentUser.id, refreshAll]);
+  }, [
+    activeTab,
+    currentUser.id,
+    handlePhotoAdded,
+    handlePhotoRemoved,
+    handleReactionRemove,
+    handleReactionUpsert,
+    refreshCars,
+    refreshPhotos,
+    refreshSchedule,
+    refreshUsersAndRequests,
+  ]);
 
 
 
@@ -361,7 +488,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
           >
             {currentUser.avatar_url ? (
               <img
-                src={currentUser.avatar_url}
+                src={optimizeCloudinaryImageUrl(currentUser.avatar_url, 120)}
                 alt={currentUser.display_name}
                 className="h-9 w-9 rounded-full object-cover border-2 border-emerald-400"
               />
@@ -416,7 +543,11 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             profiles={profiles}
             messages={messages}
             reactions={reactions}
-            onRefresh={refreshAll}
+            onRefresh={refreshChat}
+            onMessageUpsert={handleMessageUpsert}
+            onPrependOlderMessages={handlePrependOlderMessages}
+            onReactionUpsert={handleReactionUpsert}
+            onReactionRemove={handleReactionRemove}
           />
         )}
 
@@ -426,7 +557,9 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             profiles={profiles}
             stopHosts={stopHosts}
             photos={photos}
-            onRefresh={refreshAll}
+            onRefresh={refreshPhotos}
+            onPhotoAdded={handlePhotoAdded}
+            onPhotoRemoved={handlePhotoRemoved}
           />
         )}
 
@@ -435,7 +568,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             currentUser={currentUser}
             cars={cars}
             myLocationRequests={myLocationRequests}
-            onRefresh={refreshAll}
+            onRefresh={refreshUsersAndRequests}
           />
         )}
 
