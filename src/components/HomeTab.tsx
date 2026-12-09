@@ -37,6 +37,7 @@ import {
 import { CarHeadTracker } from "@/components/CarHeadTracker";
 import { CandyRouteMap } from "@/components/CandyRouteMap";
 import type { StopWithDetails } from "@/components/TourMap";
+import type { PersistentCarGpsState } from "@/lib/use-persistent-gps";
 
 interface HomeTabProps {
   currentUser: Profile;
@@ -48,7 +49,7 @@ interface HomeTabProps {
   cars: Car[];
   carLocations: Record<string, CarLocation>;
   settings: TripSettings;
-  onCarLocationUpdated?: (loc: CarLocation) => void;
+  carGps?: PersistentCarGpsState;
   onOpenRealMap?: (opts?: { carId?: string; stopId?: string }) => void;
 }
 
@@ -62,7 +63,7 @@ export function HomeTab({
   cars,
   carLocations,
   settings,
-  onCarLocationUpdated,
+  carGps,
   onOpenRealMap,
 }: HomeTabProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
@@ -198,13 +199,12 @@ export function HomeTab({
         </div>
       )}
 
-      {/* Car Head GPS Broadcaster (only visible to Car Heads) */}
-      {myHeadCar && (
+      {/* Car Head GPS Broadcaster (persistent across tabs, only for Car Heads) */}
+      {myHeadCar && carGps && (
         <CarHeadTracker
           car={myHeadCar}
           currentLocation={carLocations[myHeadCar.id]}
-          userId={currentUser.id}
-          onLocationUpdated={onCarLocationUpdated}
+          gpsState={carGps}
         />
       )}
 
@@ -653,20 +653,45 @@ export function HomeTab({
                         </span>
                       </div>
                       <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-                        {stopPhotos.map((photo) => (
-                          <button
-                            key={photo.id}
-                            type="button"
-                            onClick={() => setLightboxUrl(photo.cloudinary_url)}
-                            className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 h-20 w-24 bg-slate-100 active:scale-95 transition"
-                          >
-                            <img
-                              src={photo.cloudinary_url}
-                              alt={photo.caption || "House photo"}
-                              className="h-full w-full object-cover"
-                            />
-                          </button>
-                        ))}
+                        {stopPhotos.map((photo) => {
+                          const kind = photo.media_type || "image";
+                          if (kind === "image") {
+                            return (
+                              <button
+                                key={photo.id}
+                                type="button"
+                                onClick={() => setLightboxUrl(photo.cloudinary_url)}
+                                className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 h-20 w-24 bg-slate-100 active:scale-95 transition"
+                              >
+                                <img
+                                  src={photo.cloudinary_url}
+                                  alt={photo.caption || "House photo"}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            );
+                          }
+                          return (
+                            <a
+                              key={photo.id}
+                              href={photo.cloudinary_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="shrink-0 flex flex-col items-center justify-center rounded-2xl border border-slate-200 h-20 w-24 bg-slate-900 text-white px-2 text-center"
+                            >
+                              <span className="text-lg">
+                                {kind === "video"
+                                  ? "🎥"
+                                  : kind === "audio"
+                                  ? "🎵"
+                                  : "📎"}
+                              </span>
+                              <span className="text-[10px] font-semibold line-clamp-1 mt-0.5">
+                                {photo.file_name || kind}
+                              </span>
+                            </a>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
