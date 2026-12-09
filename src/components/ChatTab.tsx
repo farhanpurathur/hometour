@@ -5,14 +5,22 @@ import {
   ArrowDown,
   Check,
   CheckCheck,
+  Download,
+  FileText,
   Image as ImageIcon,
   Loader2,
+  Mic,
+  Paperclip,
   Pencil,
+  PhoneCall,
   Pin,
   PinOff,
   Reply,
   Search,
   Send,
+  Smile,
+  Square,
+  Sticker,
   Trash2,
   Video,
   X,
@@ -21,12 +29,24 @@ import { createClient } from "@/lib/supabase/client";
 import {
   compressImageToLimit,
   deleteFromCloudinary,
+  detectMediaKind,
+  toCloudinaryResourceType,
   uploadToCloudinary,
 } from "@/lib/cloudinary-client";
+import {
+  EMOJI_CATEGORIES,
+  TOUR_STICKERS,
+  getStickerById,
+  type TourSticker,
+} from "@/lib/chat-packs";
+import {
+  LiveVideoCallModal,
+  type CallParticipant,
+} from "@/components/LiveVideoCallModal";
 import type { ChatMessage, ChatReaction, Profile } from "@/lib/types";
 
 const QUICK_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉", "🚗"];
-const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB limit
 
 interface ChatTabProps {
   currentUser: Profile;
@@ -34,6 +54,12 @@ interface ChatTabProps {
   messages: ChatMessage[];
   reactions: ChatReaction[];
   onRefresh: () => void;
+}
+
+function formatTimer(secs: number): string {
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 export function ChatTab({
@@ -52,9 +78,34 @@ export function ChatTab({
   const [searchQuery, setSearchQuery] = useState("");
   const [onlineIds, setOnlineIds] = useState<string[]>([]);
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
+
+  // Attachments (Photo, Video, Audio, Other File)
   const [mediaFile, setMediaFile] = useState<File | null>(null);
-  const [mediaKind, setMediaKind] = useState<"image" | "video" | null>(null);
+  const [mediaKind, setMediaKind] = useState<
+    "image" | "video" | "audio" | "file" | null
+  >(null);
   const [mediaPreview, setMediaPreview] = useState<string | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+
+  // Emoji & Sticker tray
+  const [pickerTab, setPickerTab] = useState<"emoji" | "sticker" | null>(null);
+  const [emojiCatIdx, setEmojiCatIdx] = useState(0);
+
+  // Voice Note recording
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSecs, setRecordingSecs] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const recordSecsRef = useRef(0);
+
+  // Live Video Call state
+  const [callParticipants, setCallParticipants] = useState<CallParticipant[]>(
+    []
+  );
+  const [videoCallOpen, setVideoCallOpen] = useState(false);
+
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +113,12 @@ export function ChatTab({
   const listRef = useRef<HTMLDivElement | null>(null);
   const fileImageRef = useRef<HTMLInputElement | null>(null);
   const fileVideoRef = useRef<HTMLInputElement | null>(null);
-  const channelRef = useRef<ReturnType<ReturnType<typeof createClient>["channel"]> | null>(null);
+  const fileAudioRef = useRef<HTMLInputElement | null>(null);
+  const fileOtherRef = useRef<HTMLInputElement | null>(null);
+  const fileCustomStickerRef = useRef<HTMLInputElement | null>(null);
+  const channelRef = useRef<
+    ReturnType<ReturnType<typeof createClient>["channel"]> | null
+  >(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const profilesById = useMemo(
@@ -92,10 +148,12 @@ export function ChatTab({
     return sorted.filter(
       (m) =>
         m.body?.toLowerCase().includes(q) ||
+        m.media_name?.toLowerCase().includes(q) ||
         profilesById[m.sender_id]?.display_name.toLowerCase().includes(q)
     );
   }, [messages, searchQuery, profilesById]);
 
+  // Realtime Presence & Typing indicator channel
   useEffect(() => {
     const supabase = createClient();
     const room = supabase.channel("batch-group-presence", {
@@ -138,6 +196,29 @@ export function ChatTab({
     };
   }, [currentUser.id, currentUser.display_name]);
 
+  // Monitor active live video call participants without joining yet
+  useEffect(() => {
+    if (videoCallOpen) return;
+    const supabase = createClient();
+    const callObserver = supabase.channel("batch-video-call-room");
+
+    callObserver
+      .on("presence", { event: "sync" }, () => {
+        const state = callObserver.presenceState<CallParticipant>();
+        const list: CallParticipant[] = [];
+        for (const metas of Object.values(state)) {
+          if (metas[0]) list.push(metas[0]);
+        }
+        setCallParticipants(list);
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(callObserver);
+    };
+  }, [videoCallOpen]);
+
+  // Scroll to bottom when new messages arrive if already near bottom
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -150,6 +231,14 @@ export function ChatTab({
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+
+  // Cleanup recorder if component unmounts mid-recording
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
   }, []);
 
   function broadcastTyping(isTyping: boolean) {
@@ -173,18 +262,21 @@ export function ChatTab({
 
   function handlePickFile(
     e: React.ChangeEvent<HTMLInputElement>,
-    kind: "image" | "video"
+    forcedKind?: "image" | "video" | "audio" | "file"
   ) {
     setError(null);
+    setAttachMenuOpen(false);
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
 
-    if (kind === "video" && file.size > MAX_VIDEO_BYTES) {
-      setError("Video must be 25 MB or smaller for fast mobile sharing.");
+    if (file.size > MAX_MEDIA_BYTES) {
+      setError("File must be 35 MB or smaller for mobile sharing.");
       return;
     }
 
+    const kind = forcedKind || detectMediaKind(file);
+    if (mediaPreview) URL.revokeObjectURL(mediaPreview);
     setMediaFile(file);
     setMediaKind(kind);
     setMediaPreview(URL.createObjectURL(file));
@@ -197,6 +289,195 @@ export function ChatTab({
     setMediaPreview(null);
   }
 
+  async function startVoiceRecording() {
+    setError(null);
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setError("Voice recording is not supported on this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordStreamRef.current = stream;
+      recordedChunksRef.current = [];
+      recordSecsRef.current = 0;
+      setRecordingSecs(0);
+
+      const mimeOptions = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg",
+      ];
+      const supportedMime = mimeOptions.find((m) =>
+        MediaRecorder.isTypeSupported(m)
+      );
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecording(true);
+      setPickerTab(null);
+      setAttachMenuOpen(false);
+
+      recordTimerRef.current = setInterval(() => {
+        recordSecsRef.current += 1;
+        setRecordingSecs(recordSecsRef.current);
+      }, 1000);
+    } catch {
+      setError("Microphone permission denied. Enable mic in browser settings.");
+    }
+  }
+
+  function cancelVoiceRecording() {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== "inactive") {
+      rec.stop();
+    }
+    mediaRecorderRef.current = null;
+    recordedChunksRef.current = [];
+    recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+    recordStreamRef.current = null;
+    setIsRecording(false);
+    setRecordingSecs(0);
+  }
+
+  async function sendVoiceRecording() {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+
+    const secs = Math.max(1, recordSecsRef.current);
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+
+    setSending(true);
+    try {
+      await new Promise<void>((resolve) => {
+        rec.onstop = () => resolve();
+        if (rec.state !== "inactive") rec.stop();
+        else resolve();
+      });
+
+      const mime = rec.mimeType || "audio/webm";
+      const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
+      const blob = new Blob(recordedChunksRef.current, { type: mime });
+      recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+      recordStreamRef.current = null;
+      mediaRecorderRef.current = null;
+      recordedChunksRef.current = [];
+      setIsRecording(false);
+      setRecordingSecs(0);
+
+      if (blob.size === 0) {
+        setError("Recorded audio was empty.");
+        return;
+      }
+
+      const voiceFile = new File([blob], `voice-${Date.now()}.${ext}`, {
+        type: mime,
+      });
+      const uploaded = await uploadToCloudinary(voiceFile, "chat", "video");
+      const supabase = createClient();
+
+      const { error: insErr } = await supabase.from("chat_messages").insert({
+        sender_id: currentUser.id,
+        body: null,
+        media_type: "audio",
+        media_url: uploaded.url,
+        media_public_id: uploaded.publicId,
+        media_name: `Voice Note (${formatTimer(secs)})`,
+        reply_to_id: replyTo?.id || null,
+      });
+      if (insErr) throw insErr;
+
+      setReplyTo(null);
+      onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to send voice note"
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function sendSticker(sticker: TourSticker) {
+    setError(null);
+    setSending(true);
+    setPickerTab(null);
+    try {
+      const supabase = createClient();
+      const { error: insErr } = await supabase.from("chat_messages").insert({
+        sender_id: currentUser.id,
+        body: sticker.id,
+        media_type: "sticker",
+        media_url: null,
+        media_public_id: null,
+        media_name: sticker.label,
+        reply_to_id: replyTo?.id || null,
+      });
+      if (insErr) throw insErr;
+      setReplyTo(null);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send sticker");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleSendCustomSticker(
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setError(null);
+    setSending(true);
+    setPickerTab(null);
+    try {
+      const compressed = await compressImageToLimit(file, 700 * 1024, 512);
+      const uploaded = await uploadToCloudinary(compressed, "chat", "image");
+      const supabase = createClient();
+      const { error: insErr } = await supabase.from("chat_messages").insert({
+        sender_id: currentUser.id,
+        body: "custom",
+        media_type: "sticker",
+        media_url: uploaded.url,
+        media_public_id: uploaded.publicId,
+        media_name: file.name,
+        reply_to_id: replyTo?.id || null,
+      });
+      if (insErr) throw insErr;
+      setReplyTo(null);
+      onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to send custom sticker"
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -205,6 +486,8 @@ export function ChatTab({
     if (!trimmed && !mediaFile) return;
 
     setSending(true);
+    setPickerTab(null);
+    setAttachMenuOpen(false);
     broadcastTyping(false);
 
     try {
@@ -227,17 +510,24 @@ export function ChatTab({
 
       let mediaUrl: string | null = null;
       let mediaPublicId: string | null = null;
-      let finalMediaType: "image" | "video" | null = null;
+      let finalMediaType: "image" | "video" | "audio" | "file" | null = null;
+      let mediaName: string | null = null;
 
       if (mediaFile && mediaKind) {
         let uploadFile = mediaFile;
         if (mediaKind === "image") {
           uploadFile = await compressImageToLimit(mediaFile, 2 * 1024 * 1024);
         }
-        const uploaded = await uploadToCloudinary(uploadFile, "chat", mediaKind);
+        const resourceType = toCloudinaryResourceType(mediaKind);
+        const uploaded = await uploadToCloudinary(
+          uploadFile,
+          "chat",
+          resourceType
+        );
         mediaUrl = uploaded.url;
         mediaPublicId = uploaded.publicId;
         finalMediaType = mediaKind;
+        mediaName = mediaFile.name;
       }
 
       const { error: insErr } = await supabase.from("chat_messages").insert({
@@ -246,6 +536,7 @@ export function ChatTab({
         media_type: finalMediaType,
         media_url: mediaUrl,
         media_public_id: mediaPublicId,
+        media_name: mediaName,
         reply_to_id: replyTo?.id || null,
       });
 
@@ -303,7 +594,11 @@ export function ChatTab({
   async function deleteMessage(msg: ChatMessage) {
     const supabase = createClient();
     if (msg.media_public_id && msg.media_type) {
-      await deleteFromCloudinary(msg.media_public_id, msg.media_type);
+      const mapped =
+        msg.media_type === "sticker" || msg.media_type === "image"
+          ? "image"
+          : toCloudinaryResourceType(msg.media_type);
+      await deleteFromCloudinary(msg.media_public_id, mapped);
     }
     await supabase
       .from("chat_messages")
@@ -313,6 +608,7 @@ export function ChatTab({
         media_url: null,
         media_public_id: null,
         media_type: null,
+        media_name: null,
         is_pinned: false,
       })
       .eq("id", msg.id);
@@ -330,7 +626,8 @@ export function ChatTab({
   const typingList = Object.values(typingUsers);
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-10.5rem)] min-h-[420px] rounded-3xl overflow-hidden border border-slate-200 bg-[#efeae2] shadow-sm">
+    <div className="flex flex-col h-[calc(100dvh-10.5rem)] min-h-[440px] rounded-3xl overflow-hidden border border-slate-200 bg-[#efeae2] shadow-sm">
+      {/* WhatsApp-style Group Chat Header */}
       <div className="flex items-center justify-between gap-2 bg-[#075e54] px-4 py-3 text-white shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -346,19 +643,64 @@ export function ChatTab({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setSearchOpen((v) => !v);
-            setSearchQuery("");
-          }}
-          className="rounded-full p-2 hover:bg-white/10 transition"
-          aria-label="Search messages"
-        >
-          <Search className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setVideoCallOpen(true)}
+            className={`relative inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-bold transition ${
+              callParticipants.length > 0
+                ? "bg-emerald-500 text-white animate-pulse shadow-sm"
+                : "bg-white/15 text-white hover:bg-white/25"
+            }`}
+            title="Start or join live group video call"
+          >
+            <Video className="h-3.5 w-3.5" />
+            <span>
+              {callParticipants.length > 0
+                ? `Join (${callParticipants.length})`
+                : "Video Call"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((v) => !v);
+              setSearchQuery("");
+            }}
+            className="rounded-full p-2 hover:bg-white/10 transition"
+            aria-label="Search messages"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
+      {/* Live Video Call Active Banner */}
+      {callParticipants.length > 0 && (
+        <div className="bg-emerald-600 text-white px-3.5 py-2 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            <PhoneCall className="h-4 w-4 animate-bounce shrink-0" />
+            <p className="font-semibold truncate">
+              Live Video Call ({callParticipants.length} active:{" "}
+              {callParticipants
+                .map((p) => p.name)
+                .slice(0, 3)
+                .join(", ")}
+              )
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVideoCallOpen(true)}
+            className="shrink-0 rounded-full bg-white text-emerald-800 px-3 py-1 text-[11px] font-extrabold shadow-xs active:scale-95"
+          >
+            Join Now
+          </button>
+        </div>
+      )}
+
+      {/* Search Bar */}
       {searchOpen && (
         <div className="bg-white px-3 py-2 border-b border-slate-200 flex items-center gap-2">
           <Search className="h-4 w-4 text-slate-400" />
@@ -366,7 +708,7 @@ export function ChatTab({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search messages or batchmate..."
+            placeholder="Search messages, files, or batchmate..."
             className="flex-1 text-xs text-slate-900 focus:outline-none"
           />
           {searchQuery && (
@@ -381,12 +723,15 @@ export function ChatTab({
         </div>
       )}
 
+      {/* Pinned Announcement Banner */}
       {pinnedMessages.length > 0 && (
         <div className="bg-amber-50 border-b border-amber-200 px-3 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Pin className="h-3.5 w-3.5 shrink-0 text-amber-600" />
             <p className="text-xs font-medium text-amber-950 truncate">
-              {pinnedMessages[pinnedMessages.length - 1].body || "Pinned media"}
+              {pinnedMessages[pinnedMessages.length - 1].body ||
+                pinnedMessages[pinnedMessages.length - 1].media_name ||
+                "Pinned media"}
             </p>
           </div>
           {currentUser.role === "admin" && (
@@ -403,6 +748,7 @@ export function ChatTab({
         </div>
       )}
 
+      {/* Messages Feed */}
       <div
         ref={listRef}
         onScroll={handleScroll}
@@ -447,6 +793,12 @@ export function ChatTab({
               return acc;
             }, {});
 
+            const builtInSticker =
+              msg.media_type === "sticker" && !msg.media_url
+                ? getStickerById(msg.body)
+                : null;
+            const isStickerMsg = msg.media_type === "sticker" && !msg.is_deleted;
+
             return (
               <div key={msg.id} className="space-y-1">
                 {showDateChip && (
@@ -478,7 +830,7 @@ export function ChatTab({
                     </div>
                   )}
 
-                  <div className="relative max-w-[80%] sm:max-w-[72%]">
+                  <div className="relative max-w-[82%] sm:max-w-[74%]">
                     <div
                       onClick={() =>
                         !msg.is_deleted &&
@@ -487,11 +839,14 @@ export function ChatTab({
                         )
                       }
                       className={`rounded-2xl px-3 py-2 shadow-xs cursor-pointer ${
-                        isMine
+                        isStickerMsg
+                          ? "bg-white/85 backdrop-blur-sm text-slate-900 border border-white"
+                          : isMine
                           ? "bg-[#d9fdd3] text-slate-900 rounded-br-sm"
                           : "bg-white text-slate-900 rounded-bl-sm"
                       }`}
                     >
+                      {/* Sender Name */}
                       {!isMine && (
                         <div className="flex items-center gap-1.5 mb-0.5">
                           <span className="text-[11px] font-bold text-emerald-800">
@@ -505,6 +860,7 @@ export function ChatTab({
                         </div>
                       )}
 
+                      {/* Quoted Reply */}
                       {replied && !msg.is_deleted && (
                         <div className="mb-1.5 rounded-xl border-l-4 border-emerald-600 bg-black/5 px-2.5 py-1.5 text-[11px]">
                           <p className="font-bold text-emerald-800">
@@ -514,6 +870,12 @@ export function ChatTab({
                           <p className="text-slate-600 truncate">
                             {replied.is_deleted
                               ? "Deleted message"
+                              : replied.media_type === "sticker"
+                              ? `🎭 Sticker: ${replied.media_name || "Tour Sticker"}`
+                              : replied.media_type === "audio"
+                              ? `🎙️ ${replied.media_name || "Voice Note"}`
+                              : replied.media_type === "file"
+                              ? `📎 ${replied.media_name || "File"}`
                               : replied.body ||
                                 (replied.media_type === "video"
                                   ? "🎥 Video"
@@ -528,6 +890,34 @@ export function ChatTab({
                         </p>
                       ) : (
                         <>
+                          {msg.media_type === "sticker" && builtInSticker && (
+                            <div
+                              className={`my-0.5 rounded-2xl bg-gradient-to-br ${builtInSticker.gradient} px-4 py-3 text-center text-white shadow-sm min-w-[140px]`}
+                            >
+                              <div className="text-4xl leading-none drop-shadow-sm">
+                                {builtInSticker.emoji}
+                              </div>
+                              <p className="mt-1.5 text-xs font-extrabold tracking-tight">
+                                {builtInSticker.label}
+                              </p>
+                              <p className="text-[10px] text-white/85">
+                                {builtInSticker.subtitle}
+                              </p>
+                            </div>
+                          )}
+
+                          {msg.media_type === "sticker" && msg.media_url && (
+                            <img
+                              src={msg.media_url}
+                              alt={msg.media_name || "Custom sticker"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLightboxUrl(msg.media_url);
+                              }}
+                              className="my-0.5 h-32 w-32 rounded-2xl object-contain"
+                            />
+                          )}
+
                           {msg.media_url && msg.media_type === "image" && (
                             <img
                               src={msg.media_url}
@@ -551,7 +941,46 @@ export function ChatTab({
                             />
                           )}
 
-                          {msg.body && (
+                          {msg.media_url && msg.media_type === "audio" && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="mb-1 rounded-xl bg-black/5 p-2 min-w-[215px] space-y-1"
+                            >
+                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-900">
+                                <Mic className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                                <span className="truncate">
+                                  {msg.media_name || "Voice Note"}
+                                </span>
+                              </div>
+                              <audio
+                                src={msg.media_url}
+                                controls
+                                preload="metadata"
+                                className="h-8 w-full"
+                              />
+                            </div>
+                          )}
+
+                          {msg.media_url && msg.media_type === "file" && (
+                            <a
+                              href={msg.media_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={msg.media_name || undefined}
+                              onClick={(e) => e.stopPropagation()}
+                              className="mb-1 flex items-center justify-between gap-2.5 rounded-xl bg-black/5 hover:bg-black/10 px-3 py-2 text-xs transition"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileText className="h-5 w-5 text-indigo-600 shrink-0" />
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {msg.media_name || "Shared File"}
+                                </span>
+                              </div>
+                              <Download className="h-4 w-4 text-slate-600 shrink-0" />
+                            </a>
+                          )}
+
+                          {msg.body && !isStickerMsg && (
                             <p className="text-[13px] leading-snug whitespace-pre-wrap break-words">
                               {msg.body}
                             </p>
@@ -559,6 +988,7 @@ export function ChatTab({
                         </>
                       )}
 
+                      {/* Timestamp & Read Tick */}
                       <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-500">
                         {msg.is_pinned && (
                           <Pin className="h-2.5 w-2.5 text-amber-600" />
@@ -581,6 +1011,7 @@ export function ChatTab({
                       </div>
                     </div>
 
+                    {/* Reactions Strip */}
                     {Object.keys(groupedReactions).length > 0 && (
                       <div
                         className={`mt-1 flex flex-wrap gap-1 ${
@@ -605,23 +1036,26 @@ export function ChatTab({
                       </div>
                     )}
 
+                    {/* Message Action Popover */}
                     {activeMsgMenu === msg.id && !msg.is_deleted && (
                       <div
                         className={`mt-1.5 rounded-2xl bg-white border border-slate-200 p-2 shadow-xl z-20 space-y-2 ${
                           isMine ? "ml-auto" : "mr-auto"
                         }`}
                       >
-                        <div className="flex items-center gap-1">
-                          {QUICK_EMOJIS.map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => toggleReaction(msg.id, em)}
-                              className="h-7 w-7 rounded-full hover:bg-slate-100 text-base flex items-center justify-center"
-                            >
-                              {em}
-                            </button>
-                          ))}
+                        <div className="flex flex-wrap items-center gap-1 max-w-[230px]">
+                          {[...QUICK_EMOJIS, "😍", "🙏", "🥳", "🤤"].map(
+                            (em) => (
+                              <button
+                                key={em}
+                                type="button"
+                                onClick={() => toggleReaction(msg.id, em)}
+                                className="h-7 w-7 rounded-full hover:bg-slate-100 text-base flex items-center justify-center"
+                              >
+                                {em}
+                              </button>
+                            )
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1 border-t border-slate-100 pt-1.5 text-[11px] font-semibold">
                           <button
@@ -635,7 +1069,7 @@ export function ChatTab({
                           >
                             <Reply className="h-3 w-3" /> Reply
                           </button>
-                          {isMine && msg.body && (
+                          {isMine && msg.body && !isStickerMsg && (
                             <button
                               type="button"
                               onClick={() => {
@@ -701,6 +1135,155 @@ export function ChatTab({
         )}
       </div>
 
+      {/* Emoji & Sticker Drawer */}
+      {pickerTab && (
+        <div className="bg-white border-t border-slate-200 p-2.5 max-h-60 overflow-y-auto shrink-0 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPickerTab("emoji")}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                  pickerTab === "emoji"
+                    ? "bg-[#075e54] text-white"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                😀 Emojis
+              </button>
+              <button
+                type="button"
+                onClick={() => setPickerTab("sticker")}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                  pickerTab === "sticker"
+                    ? "bg-[#075e54] text-white"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                🎭 Stickers
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPickerTab(null)}
+              className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {pickerTab === "emoji" ? (
+            <div className="space-y-2">
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                {EMOJI_CATEGORIES.map((cat, i) => (
+                  <button
+                    key={cat.label}
+                    type="button"
+                    onClick={() => setEmojiCatIdx(i)}
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                      emojiCatIdx === i
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-8 gap-1">
+                {EMOJI_CATEGORIES[emojiCatIdx].emojis.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => setText((prev) => prev + em)}
+                    className="h-9 rounded-xl hover:bg-slate-100 active:scale-90 text-xl flex items-center justify-center transition"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] font-semibold text-slate-500">
+                  Tap any Home Tour sticker to send right away:
+                </p>
+                <button
+                  type="button"
+                  onClick={() => fileCustomStickerRef.current?.click()}
+                  className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[10px] font-bold text-indigo-700"
+                >
+                  + Upload Sticker
+                </button>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                {TOUR_STICKERS.map((sticker) => (
+                  <button
+                    key={sticker.id}
+                    type="button"
+                    onClick={() => sendSticker(sticker)}
+                    className={`rounded-2xl bg-gradient-to-br ${sticker.gradient} p-2 text-center text-white shadow-xs active:scale-95 transition`}
+                  >
+                    <div className="text-2xl leading-none">{sticker.emoji}</div>
+                    <p className="mt-1 text-[10px] font-extrabold truncate">
+                      {sticker.label}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Attachments Tray (Photo, Video, Audio, Any File — all stored on Cloudinary) */}
+      {attachMenuOpen && (
+        <div className="bg-white border-t border-slate-200 px-3 py-2.5 flex items-center justify-around gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => fileImageRef.current?.click()}
+            className="flex flex-col items-center gap-1 rounded-2xl px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-100 text-indigo-700">
+              <ImageIcon className="h-4 w-4" />
+            </span>
+            Photo
+          </button>
+          <button
+            type="button"
+            onClick={() => fileVideoRef.current?.click()}
+            className="flex flex-col items-center gap-1 rounded-2xl px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-rose-100 text-rose-700">
+              <Video className="h-4 w-4" />
+            </span>
+            Video
+          </button>
+          <button
+            type="button"
+            onClick={() => fileAudioRef.current?.click()}
+            className="flex flex-col items-center gap-1 rounded-2xl px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+              <Mic className="h-4 w-4" />
+            </span>
+            Audio
+          </button>
+          <button
+            type="button"
+            onClick={() => fileOtherRef.current?.click()}
+            className="flex flex-col items-center gap-1 rounded-2xl px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+              <FileText className="h-4 w-4" />
+            </span>
+            File
+          </button>
+        </div>
+      )}
+
+      {/* Reply / Edit / Media Preview Strip */}
       {(replyTo || editingMsg || mediaPreview || error) && (
         <div className="bg-white/95 border-t border-slate-200 px-3 py-2 space-y-2">
           {error && (
@@ -714,7 +1297,7 @@ export function ChatTab({
                   {profilesById[replyTo.sender_id]?.display_name || "Batchmate"}
                 </p>
                 <p className="text-slate-600 truncate">
-                  {replyTo.body || "Media attachment"}
+                  {replyTo.body || replyTo.media_name || "Media attachment"}
                 </p>
               </div>
               <button
@@ -752,9 +1335,17 @@ export function ChatTab({
                     alt="Preview"
                     className="h-12 w-12 rounded-lg object-cover"
                   />
-                ) : (
+                ) : mediaKind === "video" ? (
                   <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-slate-900 text-white">
                     <Video className="h-5 w-5" />
+                  </div>
+                ) : mediaKind === "audio" ? (
+                  <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                    <Mic className="h-5 w-5" />
+                  </div>
+                ) : (
+                  <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                    <FileText className="h-5 w-5" />
                   </div>
                 )}
                 <div className="min-w-0">
@@ -762,9 +1353,7 @@ export function ChatTab({
                     {mediaFile?.name}
                   </p>
                   <p className="text-[10px] text-slate-500">
-                    {mediaKind === "video"
-                      ? "Video ready (max 25 MB)"
-                      : "Photo ready (auto-compressed)"}
+                    Ready to upload to Cloudinary ({mediaKind})
                   </p>
                 </div>
               </div>
@@ -780,67 +1369,168 @@ export function ChatTab({
         </div>
       )}
 
-      <form
-        onSubmit={handleSend}
-        className="flex items-center gap-1.5 bg-[#f0f2f5] px-2.5 py-2 border-t border-slate-200 shrink-0"
-      >
-        <input
-          ref={fileImageRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => handlePickFile(e, "image")}
-        />
-        <input
-          ref={fileVideoRef}
-          type="file"
-          accept="video/*"
-          className="hidden"
-          onChange={(e) => handlePickFile(e, "video")}
-        />
+      {/* Hidden File Inputs */}
+      <input
+        ref={fileImageRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => handlePickFile(e, "image")}
+      />
+      <input
+        ref={fileVideoRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => handlePickFile(e, "video")}
+      />
+      <input
+        ref={fileAudioRef}
+        type="file"
+        accept="audio/*"
+        className="hidden"
+        onChange={(e) => handlePickFile(e, "audio")}
+      />
+      <input
+        ref={fileOtherRef}
+        type="file"
+        accept="*/*"
+        className="hidden"
+        onChange={(e) => handlePickFile(e)}
+      />
+      <input
+        ref={fileCustomStickerRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleSendCustomSticker}
+      />
 
-        <button
-          type="button"
-          onClick={() => fileImageRef.current?.click()}
-          disabled={sending || Boolean(editingMsg)}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-200 disabled:opacity-40"
-          title="Attach photo"
+      {/* Voice Recording Bar or Normal Composer */}
+      {isRecording ? (
+        <div className="flex items-center justify-between gap-2 bg-rose-50 px-3 py-2.5 border-t border-rose-200 shrink-0">
+          <div className="flex items-center gap-2 text-rose-700">
+            <span className="h-3 w-3 rounded-full bg-rose-600 animate-ping" />
+            <span className="text-xs font-extrabold">
+              Recording Voice Note... {formatTimer(recordingSecs)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={cancelVoiceRecording}
+              className="rounded-full bg-white border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={sendVoiceRecording}
+              disabled={sending}
+              className="inline-flex items-center gap-1 rounded-full bg-[#075e54] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs"
+            >
+              {sending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Square className="h-3 w-3 fill-current" />
+              )}
+              Send Voice
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form
+          onSubmit={handleSend}
+          className="flex items-center gap-1 bg-[#f0f2f5] px-2 py-2 border-t border-slate-200 shrink-0"
         >
-          <ImageIcon className="h-5 w-5" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAttachMenuOpen(false);
+              setPickerTab((cur) => (cur ? null : "emoji"));
+            }}
+            disabled={sending || Boolean(editingMsg)}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition disabled:opacity-40 ${
+              pickerTab === "emoji"
+                ? "bg-emerald-100 text-emerald-700"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+            title="Emojis & Stickers"
+          >
+            <Smile className="h-5 w-5" />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => fileVideoRef.current?.click()}
-          disabled={sending || Boolean(editingMsg)}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-200 disabled:opacity-40"
-          title="Attach video (max 25 MB)"
-        >
-          <Video className="h-5 w-5" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAttachMenuOpen(false);
+              setPickerTab((cur) => (cur === "sticker" ? null : "sticker"));
+            }}
+            disabled={sending || Boolean(editingMsg)}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition disabled:opacity-40 ${
+              pickerTab === "sticker"
+                ? "bg-emerald-100 text-emerald-700"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+            title="Tour Stickers"
+          >
+            <Sticker className="h-5 w-5" />
+          </button>
 
-        <input
-          type="text"
-          value={text}
-          onChange={(e) => handleTextChange(e.target.value)}
-          placeholder="Message batch group..."
-          className="flex-1 rounded-full bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 border border-slate-200 focus:outline-none focus:border-emerald-500"
-        />
+          <button
+            type="button"
+            onClick={() => {
+              setPickerTab(null);
+              setAttachMenuOpen((v) => !v);
+            }}
+            disabled={sending || Boolean(editingMsg)}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition disabled:opacity-40 ${
+              attachMenuOpen
+                ? "bg-indigo-100 text-indigo-700"
+                : "text-slate-600 hover:bg-slate-200"
+            }`}
+            title="Attach Photo, Video, Audio, or File"
+          >
+            <Paperclip className="h-5 w-5" />
+          </button>
 
-        <button
-          type="submit"
-          disabled={sending || (!text.trim() && !mediaFile)}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#075e54] text-white shadow-sm active:scale-95 disabled:opacity-40 transition"
-          aria-label="Send message"
-        >
-          {sending ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
+          <input
+            type="text"
+            value={text}
+            onChange={(e) => handleTextChange(e.target.value)}
+            placeholder="Message batch group..."
+            className="flex-1 min-w-0 rounded-full bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 border border-slate-200 focus:outline-none focus:border-emerald-500"
+          />
+
+          {!text.trim() && !mediaFile && !editingMsg ? (
+            <button
+              type="button"
+              onClick={startVoiceRecording}
+              disabled={sending}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm active:scale-95 transition"
+              aria-label="Record voice message"
+              title="Record Voice Note"
+            >
+              <Mic className="h-4 w-4" />
+            </button>
           ) : (
-            <Send className="h-4 w-4" />
+            <button
+              type="submit"
+              disabled={sending || (!text.trim() && !mediaFile)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#075e54] text-white shadow-sm active:scale-95 disabled:opacity-40 transition"
+              aria-label="Send message"
+            >
+              {sending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+            </button>
           )}
-        </button>
-      </form>
+        </form>
+      )}
 
+      {/* Lightbox */}
       {lightboxUrl && (
         <div
           className="fixed inset-0 z-[1000] bg-slate-950/90 flex items-center justify-center p-4"
@@ -859,6 +1549,15 @@ export function ChatTab({
             className="max-h-[85dvh] max-w-full rounded-2xl object-contain"
           />
         </div>
+      )}
+
+      {/* Live WebRTC Group Video Call Modal */}
+      {videoCallOpen && (
+        <LiveVideoCallModal
+          currentUser={currentUser}
+          profilesById={profilesById}
+          onClose={() => setVideoCallOpen(false)}
+        />
       )}
     </div>
   );
