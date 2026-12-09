@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   CalendarDays,
   Car as CarIcon,
+  Inbox,
   Maximize2,
   Minimize2,
   Users,
@@ -19,10 +20,15 @@ import type {
   TripSettings,
 } from "@/lib/types";
 import { AdminUsersLocationsSection } from "./admin/AdminUsersLocationsSection";
+import { AdminRequestsSection } from "./admin/AdminRequestsSection";
 import { AdminScheduleMenuSection } from "./admin/AdminScheduleMenuSection";
 import { AdminCarsSection } from "./admin/AdminCarsSection";
 
-type AdminSectionKey = "users_locations" | "schedule_menu" | "cars";
+type AdminSectionKey =
+  | "users_locations"
+  | "requests"
+  | "schedule_menu"
+  | "cars";
 
 interface AdminTabProps {
   currentUser: Profile;
@@ -71,6 +77,11 @@ export function AdminTab({
       key: "users_locations",
       label: "Users & Locations",
       icon: <Users className="h-3.5 w-3.5" />,
+    },
+    {
+      key: "requests",
+      label: "Requests",
+      icon: <Inbox className="h-3.5 w-3.5" />,
       badge: pendingCount,
     },
     {
@@ -147,6 +158,17 @@ export function AdminTab({
           currentAdminId={currentUser.id}
           profiles={profiles}
           cars={cars}
+          stopHosts={stopHosts}
+          locationRequests={locationRequests}
+          onOpenRequests={() => setSection("requests")}
+          onRefresh={onRefresh}
+        />
+      )}
+
+      {section === "requests" && (
+        <AdminRequestsSection
+          currentAdminId={currentUser.id}
+          profiles={profiles}
           stopHosts={stopHosts}
           locationRequests={locationRequests}
           onRefresh={onRefresh}
