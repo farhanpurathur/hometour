@@ -22,6 +22,8 @@ import {
   FOOD_TYPE_LABELS,
   getFoodIcon,
 } from "@/lib/food-icons";
+import { getStopIcon } from "@/lib/stop-icons";
+import { optimizeCloudinaryImageUrl } from "@/lib/cloudinary-client";
 import type {
   Car,
   CarLocation,
@@ -149,6 +151,8 @@ export function CandyRouteMap({
         index: idx + 1,
         day_number: s.day_number,
         label,
+        iconKey: s.icon_key || "house",
+        stopIcon: getStopIcon(s.icon_key),
         time: s.planned_time_label || `${s.duration_minutes}m stop`,
         status: s.status,
         hosts: s.hosts as Profile[],
@@ -574,16 +578,31 @@ export function CandyRouteMap({
                         {/* Glossy highlight */}
                         <span className="pointer-events-none absolute top-1 left-2.5 right-2.5 h-3 rounded-full bg-white/35" />
 
-                        {/* Host Avatar(s) inside medallion */}
+                        {/* Host Avatar or Custom Stop Icon (Shop, Cafe, Hotel, Tour Place, Swim, etc.) */}
                         {stage.hosts.length > 0 && stage.hosts[0].avatar_url ? (
                           <img
-                            src={stage.hosts[0].avatar_url}
+                            src={optimizeCloudinaryImageUrl(
+                              stage.hosts[0].avatar_url,
+                              160
+                            )}
                             alt={stage.label}
+                            loading="lazy"
+                            decoding="async"
                             className="h-12 w-12 rounded-full object-cover border-2 border-white/90"
                           />
                         ) : (
-                          <span className="text-sm font-black text-white drop-shadow-xs">
-                            {stage.initials}
+                          <span className="text-2xl leading-none drop-shadow-xs">
+                            {stage.stopIcon.emoji}
+                          </span>
+                        )}
+
+                        {/* Stop Type Mini-Badge when Avatar is shown */}
+                        {stage.hosts.length > 0 && stage.hosts[0].avatar_url && (
+                          <span
+                            className="absolute -bottom-1 -left-1 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[11px] leading-none border border-slate-200 shadow"
+                            title={stage.stopIcon.label}
+                          >
+                            {stage.stopIcon.emoji}
                           </span>
                         )}
 
@@ -659,7 +678,7 @@ export function CandyRouteMap({
                       >
                         <div className="flex items-center justify-between gap-1">
                           <p className="text-[11px] font-extrabold text-slate-900 truncate">
-                            {stage.label}
+                            {stage.stopIcon.emoji} {stage.label}
                           </p>
                           <span
                             className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9px] font-extrabold ${dayTheme.badge}`}
@@ -779,7 +798,8 @@ export function CandyRouteMap({
                 <div className="flex items-center gap-1.5">
                   <Utensils className="h-4 w-4 shrink-0" />
                   <h4 className="text-sm font-extrabold truncate">
-                    Menu • {activeMenuStage.label}
+                    {activeMenuStage.stopIcon.emoji} Menu •{" "}
+                    {activeMenuStage.label}
                   </h4>
                 </div>
                 <p className="text-[11px] text-amber-100">
