@@ -188,6 +188,14 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
         "postgres_changes",
         { event: "*", schema: "public", table: "car_locations" },
         (payload) => {
+          if (payload.eventType === "DELETE") {
+            const old = payload.old as { car_id?: string };
+            if (!old?.car_id) return;
+            setCarLocationsList((prev) =>
+              prev.filter((c) => c.car_id !== old.car_id)
+            );
+            return;
+          }
           const row = payload.new as CarLocation;
           if (!row?.car_id) return;
           setCarLocationsList((prev) => {
