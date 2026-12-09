@@ -224,6 +224,18 @@ export function AdminUsersLocationsSection({
     }
   }
 
+  function triggerBlobDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
   function downloadTemplate(format: "xlsx" | "csv") {
     const sample = [
       {
@@ -239,14 +251,40 @@ export function AdminUsersLocationsSection({
         phone: "9876500001",
       },
     ];
-    const ws = XLSX.utils.json_to_sheet(sample);
+    const ws = XLSX.utils.json_to_sheet(sample, {
+      header: ["username", "display_name", "password", "phone"],
+    });
+    ws["!cols"] = [{ wch: 16 }, { wch: 22 }, { wch: 16 }, { wch: 16 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Students");
+
+    const filename =
+      format === "xlsx"
+        ? "home-tour-users-template.xlsx"
+        : "home-tour-users-template.csv";
+
     if (format === "xlsx") {
-      XLSX.writeFile(wb, "home-tour-users-template.xlsx");
+      const arrayBuf = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+      triggerBlobDownload(
+        new Blob([arrayBuf], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }),
+        filename
+      );
     } else {
-      XLSX.writeFile(wb, "home-tour-users-template.csv", { bookType: "csv" });
+      const csvText = XLSX.utils.sheet_to_csv(ws);
+      triggerBlobDownload(
+        new Blob([`\uFEFF${csvText}`], {
+          type: "text/csv;charset=utf-8;",
+        }),
+        filename
+      );
     }
+
+    setFeedback({
+      type: "ok",
+      text: `Template downloaded (${filename}). Fill student rows and upload below.`,
+    });
   }
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -603,12 +641,9 @@ export function AdminUsersLocationsSection({
         )}
       </div>
 
-      {/* Add Single Student + Optional Home Pin & Toggleable Bulk Import */}
-      <form
-        onSubmit={handleCreateUser}
-        className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3"
-      >
-        <div className="flex items-center justify-between gap-2">
+      {/* Add Single Student + Optional Home Pin & Toggleable Bulk Upload */}
+      <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <UserPlus className="h-4 w-4 text-emerald-600" />
             <h3 className="text-sm font-bold text-slate-900">
@@ -621,124 +656,139 @@ export function AdminUsersLocationsSection({
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-semibold border transition ${
               showBulkImport
                 ? "bg-indigo-600 text-white border-indigo-600"
-                : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                : "bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100"
             }`}
           >
             <FileSpreadsheet className="h-3.5 w-3.5" />
-            {showBulkImport ? "Hide Bulk Import" : "Bulk Import Excel/CSV"}
+            {showBulkImport ? "Hide Bulk Upload" : "Bulk Upload & Template"}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <form onSubmit={handleCreateUser} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="Username (e.g. arjun101)"
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
+              required
+            />
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Full Name (e.g. Arjun Menon)"
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
+              required
+            />
+            <input
+              type="text"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Initial Password (6+ chars)"
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
+              required
+            />
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="Phone (optional)"
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
           <input
             type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="Username (e.g. arjun101)"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
-            required
+            value={newUserMapInput}
+            onChange={(e) => setNewUserMapInput(e.target.value)}
+            placeholder="Optional Google Maps Link (maps.app.goo.gl/...) or lat,lng"
+            className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
           />
-          <input
-            type="text"
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="Full Name (e.g. Arjun Menon)"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
-            required
-          />
-          <input
-            type="text"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Initial Password (6+ chars)"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
-            required
-          />
-          <input
-            type="tel"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            placeholder="Phone (optional)"
-            className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
-          />
-        </div>
 
-        <input
-          type="text"
-          value={newUserMapInput}
-          onChange={(e) => setNewUserMapInput(e.target.value)}
-          placeholder="Optional Google Maps Link (maps.app.goo.gl/...) or lat,lng"
-          className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
-        />
+          <button
+            type="submit"
+            disabled={creating}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+          >
+            {creating ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <>
+                <Plus className="h-4 w-4" /> Create Student Account
+              </>
+            )}
+          </button>
+        </form>
 
-        <button
-          type="submit"
-          disabled={creating}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
-        >
-          {creating ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <>
-              <Plus className="h-4 w-4" /> Create Student Account
-            </>
-          )}
-        </button>
-
-        {/* Expandable Bulk Import Drawer */}
+        {/* Expandable Bulk Upload & Downloadable Template Drawer */}
         {showBulkImport && (
-          <div className="pt-3 mt-1 border-t border-slate-100 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <p className="text-[11px] text-slate-500">
-                Columns: <code>username</code>, <code>display_name</code>,{" "}
-                <code>password</code>, optional <code>phone</code>
-              </p>
-              <div className="flex gap-1.5">
+          <div className="pt-3 mt-1 border-t border-slate-100 space-y-3">
+            <div className="rounded-2xl bg-indigo-50/70 border border-indigo-200 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <p className="text-xs font-bold text-indigo-950">
+                    1. Download Bulk Upload Template
+                  </p>
+                  <p className="text-[11px] text-indigo-800/80">
+                    Includes sample rows &amp; columns: <code>username</code>,{" "}
+                    <code>display_name</code>, <code>password</code> (6+ chars),{" "}
+                    optional <code>phone</code>
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => downloadTemplate("xlsx")}
-                  className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-800 shadow-2xs hover:bg-indigo-100/70 transition"
                 >
-                  <Download className="h-3 w-3" /> .XLSX
+                  <Download className="h-3.5 w-3.5" /> Download .XLSX
                 </button>
                 <button
                   type="button"
                   onClick={() => downloadTemplate("csv")}
-                  className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-800 shadow-2xs hover:bg-indigo-100/70 transition"
                 >
-                  <Download className="h-3 w-3" /> .CSV
+                  <Download className="h-3.5 w-3.5" /> Download .CSV
                 </button>
               </div>
             </div>
 
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              className="hidden"
-              onChange={handleFileSelect}
-            />
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 py-3.5 text-xs font-semibold text-slate-700 hover:border-indigo-400"
-            >
-              <Upload className="h-4 w-4 text-indigo-600" />
-              Choose Excel (.xlsx) or CSV file
-            </button>
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-800">
+                2. Upload Filled Excel or CSV File
+              </p>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={handleFileSelect}
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 py-3.5 text-xs font-semibold text-slate-700 hover:border-indigo-400 transition"
+              >
+                <Upload className="h-4 w-4 text-indigo-600" />
+                Choose Excel (.xlsx) or CSV file
+              </button>
+            </div>
 
             {importRows.length > 0 && (
-              <div className="space-y-2 rounded-2xl bg-indigo-50/70 border border-indigo-200 p-3">
-                <p className="text-xs font-bold text-indigo-950">
+              <div className="space-y-2 rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3">
+                <p className="text-xs font-bold text-emerald-950">
                   Ready to import {importRows.length} student(s):
                 </p>
-                <div className="max-h-36 overflow-y-auto space-y-1 text-[11px] text-indigo-900">
+                <div className="max-h-36 overflow-y-auto space-y-1 text-[11px] text-emerald-900">
                   {importRows.map((r, i) => (
                     <div key={i} className="flex justify-between">
                       <span>
                         {r.display_name} (@{r.username})
                       </span>
-                      <span className="text-indigo-600">{r.phone || "—"}</span>
+                      <span className="text-emerald-700">{r.phone || "—"}</span>
                     </div>
                   ))}
                 </div>
@@ -746,7 +796,7 @@ export function AdminUsersLocationsSection({
                   type="button"
                   onClick={runBulkImport}
                   disabled={importing}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2 text-xs font-semibold text-white disabled:opacity-50"
                 >
                   {importing ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -758,7 +808,7 @@ export function AdminUsersLocationsSection({
             )}
           </div>
         )}
-      </form>
+      </div>
 
       {/* Unified Batch Directory (Users + Home Location Pins) */}
       <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3">
