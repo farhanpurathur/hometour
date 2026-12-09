@@ -26,6 +26,8 @@ import {
   FOOD_TYPE_LABELS,
   getFoodIcon,
 } from "@/lib/food-icons";
+import { getStopIcon } from "@/lib/stop-icons";
+import { optimizeCloudinaryImageUrl } from "@/lib/cloudinary-client";
 import {
   buildGoogleMapsDirUrl,
   buildGoogleMapsViewUrl,
@@ -212,7 +214,7 @@ export function HomeTab({
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 p-3 text-white shadow-sm">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-100">
-            Houses
+            Stops
           </p>
           <p className="mt-0.5 text-lg font-extrabold leading-none">
             {enrichedStops.length}
@@ -386,9 +388,10 @@ export function HomeTab({
             </span>
             <div className="min-w-0">
               <p className="text-xs font-bold text-slate-900 truncate">
+                {getStopIcon(defaultActiveStop.icon_key).emoji}{" "}
                 {defaultActiveStop.title ||
                   defaultActiveStop.hosts.map((h) => h.display_name).join(" & ") ||
-                  "Active House"}
+                  "Active Stop"}
               </p>
               <p className="text-[10px] text-slate-500 truncate">
                 Day {defaultActiveStop.day_number}
@@ -451,10 +454,11 @@ export function HomeTab({
               ? "Next Stop"
               : stop.status;
 
+          const stopIcon = getStopIcon(stop.icon_key);
           const houseHeading =
             stop.title ||
             stop.hosts.map((h) => h.display_name).join(" & ") ||
-            `Stop #${idx + 1}`;
+            `${stopIcon.label} #${idx + 1}`;
 
           return (
             <div
@@ -483,7 +487,7 @@ export function HomeTab({
                       </span>
                     </div>
                     <h4 className="mt-1.5 text-sm font-extrabold truncate">
-                      {houseHeading}
+                      {stopIcon.emoji} {houseHeading}
                     </h4>
                     {stop.planned_time_label && (
                       <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-300">
@@ -511,8 +515,13 @@ export function HomeTab({
                         <div key={host.id} className="flex items-center gap-2.5">
                           {host.avatar_url ? (
                             <img
-                              src={host.avatar_url}
+                              src={optimizeCloudinaryImageUrl(
+                                host.avatar_url,
+                                160
+                              )}
                               alt={host.display_name}
+                              loading="lazy"
+                              decoding="async"
                               className="h-12 w-12 rounded-2xl object-cover border border-slate-200 bg-slate-100"
                             />
                           ) : (
@@ -664,8 +673,13 @@ export function HomeTab({
                                 className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 h-20 w-24 bg-slate-100 active:scale-95 transition"
                               >
                                 <img
-                                  src={photo.cloudinary_url}
+                                  src={optimizeCloudinaryImageUrl(
+                                    photo.cloudinary_url,
+                                    320
+                                  )}
                                   alt={photo.caption || "House photo"}
+                                  loading="lazy"
+                                  decoding="async"
                                   className="h-full w-full object-cover"
                                 />
                               </button>
