@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { FOOD_ICONS } from "@/lib/food-icons";
+import { STOP_ICONS } from "@/lib/stop-icons";
 import { parseCoordsFromMapInput } from "@/lib/map-utils";
 import type { DietaryType, FoodType } from "@/lib/types";
 
@@ -26,7 +27,8 @@ const VALID_DIETARY = new Set<DietaryType>([
   "vegan",
   "beverage",
 ]);
-const VALID_ICON_KEYS = new Set(FOOD_ICONS.map((f) => f.key));
+const VALID_ICON_KEYS = new Set<string>(FOOD_ICONS.map((f) => f.key));
+const VALID_STOP_ICON_KEYS = new Set<string>(STOP_ICONS.map((s) => s.key));
 const VALID_STOP_STATUS = new Set(["upcoming", "current", "completed", "skipped"]);
 
 interface AdminAction {
@@ -104,14 +106,16 @@ export async function POST(request: Request) {
     supabase
       .from("stops")
       .select(
-        "id, title, day_number, sort_order, planned_time_label, duration_minutes, status, notes, lat, lng"
+        "id, title, icon_key, day_number, sort_order, planned_time_label, duration_minutes, status, notes, lat, lng"
       )
       .order("day_number", { ascending: true })
       .order("sort_order", { ascending: true }),
     supabase.from("stop_hosts").select("stop_id, user_id"),
     supabase
       .from("profiles")
-      .select("id, display_name, username, phone, car_id, approved_lat, approved_lng"),
+      .select(
+        "id, display_name, username, phone, car_id, approved_map_url, approved_lat, approved_lng"
+      ),
     supabase
       .from("menu_items")
       .select("id, stop_id, name, food_type, dietary, icon_key"),
@@ -134,6 +138,7 @@ export async function POST(request: Request) {
     username: string;
     car_id: string | null;
     phone?: string | null;
+    approved_map_url?: string | null;
     approved_lat?: number | null;
     approved_lng?: number | null;
   }>;
@@ -158,6 +163,7 @@ export async function POST(request: Request) {
       stop_id: isAdmin ? s.id : undefined,
       day: s.day_number,
       order: s.sort_order,
+      stop_icon: s.icon_key || "house",
       house_title:
         s.title ||
         (hosts.length
@@ -254,6 +260,7 @@ export async function POST(request: Request) {
       schedule_stops: safeStops,
       cars: safeCars,
       valid_food_icon_keys: Array.from(VALID_ICON_KEYS),
+      valid_stop_icon_keys: Array.from(VALID_STOP_ICON_KEYS),
     };
 
     systemPrompt = [
@@ -268,8 +275,8 @@ export async function POST(request: Request) {
       `- {"type":"review_location_request","request_id":"uuid","decision":"approved|rejected","note":"string?"}`,
       `- {"type":"add_menu_item","stop_id":"uuid","name":"string","food_type":"breakfast|lunch|dinner|snack|drink|dessert","dietary":"veg|non_veg|egg|vegan|beverage","icon_key":"one_of_valid_food_icon_keys"}`,
       `- {"type":"delete_menu_item","menu_item_id":"uuid"}`,
-      `- {"type":"update_stop","stop_id":"uuid","status":"upcoming|current|completed|skipped?","day_number":number?,"planned_time_label":"string?","title":"string?","notes":"string?"}`,
-      `- {"type":"create_stop","host_user_ids":["uuid"],"day_number":number,"planned_time_label":"string?","title":"string?","duration_minutes":number?,"notes":"string?"}`,
+      `- {"type":"update_stop","stop_id":"uuid","status":"upcoming|current|completed|skipped?","day_number":number?,"planned_time_label":"string?","title":"string?","icon_key":"one_of_valid_stop_icon_keys?","map_url":"string?","lat":number?,"lng":number?,"notes":"string?"}`,
+      `- {"type":"create_stop","host_user_ids":["uuid"]?,"day_number":number,"planned_time_label":"string?","title":"string?","icon_key":"one_of_valid_stop_icon_keys?","map_url":"string?","lat":number?,"lng":number?,"duration_minutes":number?,"notes":"string?"}`,
       `- {"type":"join_house","user_id":"uuid","stop_id":"uuid"}`,
       `- {"type":"create_car","name":"string","plate_number":"string?","color":"#hex?","head_user_id":"uuid?"}`,
       `- {"type":"assign_car","car_id":"uuid","head_user_id":"uuid?","add_member_ids":["uuid"]?}`,
@@ -470,6 +477,21 @@ export async function POST(request: Request) {
                   : null;
               if (act.title !== undefined)
                 patch.title = act.title ? String(act.title) : null;
+              if (
+                typeof act.icon_key === "string" &&
+                VALID_STOP_ICON_KEYS.has(act.icon_key)
+              )
+                patch.icon_key = act.icon_key;
+              if (typeof act.map_url === "string" && act.map_url.trim()) {
+                patch.map_url = act.map_url.trim();
+                const parsed = parseCoordsFromMapInput(act.map_url);
+                if (parsed) {
+                  patch.lat = parsed.lat;
+                  patch.lng = parsed.lng;
+                }
+              }
+              if (typeof act.lat === "number") patch.lat = act.lat;
+              if (typeof act.lng === "number") patch.lng = act.lng;
               if (act.notes !== undefined)
                 patch.notes = act.notes ? String(act.notes) : null;
               const { error } = await supabase
@@ -478,7 +500,7 @@ export async function POST(request: Request) {
                 .eq("id", stopId);
               if (error) throw error;
               didMutate = true;
-              executionLogs.push("✅ Updated house stop.");
+              executionLogs.push("✅ Updated stop.");
             } else if (act.type === "create_stop") {
               const hostIds = Array.isArray(act.host_user_ids)
                 ? act.host_user_ids.map(String)
@@ -493,14 +515,37 @@ export async function POST(request: Request) {
                 .map((id) => profileMap.get(id))
                 .find((p) => p?.approved_lat != null && p?.approved_lng != null);
 
+              const stopIconKey =
+                typeof act.icon_key === "string" &&
+                VALID_STOP_ICON_KEYS.has(act.icon_key)
+                  ? act.icon_key
+                  : "house";
+              const rawMapUrl =
+                typeof act.map_url === "string" && act.map_url.trim()
+                  ? act.map_url.trim()
+                  : null;
+              const parsedLoc = rawMapUrl
+                ? parseCoordsFromMapInput(rawMapUrl)
+                : null;
+              const finalLat =
+                typeof act.lat === "number"
+                  ? act.lat
+                  : parsedLoc?.lat ?? hostWithCoords?.approved_lat ?? null;
+              const finalLng =
+                typeof act.lng === "number"
+                  ? act.lng
+                  : parsedLoc?.lng ?? hostWithCoords?.approved_lng ?? null;
+
               const { data: createdStop, error: sErr } = await supabase
                 .from("stops")
                 .insert({
                   title: act.title ? String(act.title) : null,
+                  icon_key: stopIconKey,
                   day_number: dayNum,
                   sort_order: nextOrder,
-                  lat: hostWithCoords?.approved_lat ?? null,
-                  lng: hostWithCoords?.approved_lng ?? null,
+                  map_url: rawMapUrl ?? hostWithCoords?.approved_map_url ?? null,
+                  lat: finalLat,
+                  lng: finalLng,
                   planned_time_label: act.planned_time_label
                     ? String(act.planned_time_label)
                     : null,
