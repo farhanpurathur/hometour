@@ -3,10 +3,9 @@
 import { useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
-  Check,
   Download,
-  ExternalLink,
   FileSpreadsheet,
+  Inbox,
   KeyRound,
   Loader2,
   MapPin,
@@ -28,6 +27,7 @@ interface AdminUsersLocationsSectionProps {
   cars: Car[];
   stopHosts: StopHost[];
   locationRequests: LocationRequest[];
+  onOpenRequests?: () => void;
   onRefresh: () => void;
 }
 
@@ -40,11 +40,11 @@ interface ParsedImportRow {
 }
 
 export function AdminUsersLocationsSection({
-  currentAdminId,
   profiles,
   cars,
   stopHosts,
   locationRequests,
+  onOpenRequests,
   onRefresh,
 }: AdminUsersLocationsSectionProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -68,9 +68,6 @@ export function AdminUsersLocationsSection({
     "all"
   );
 
-  // Location queue state
-  const [busyReqId, setBusyReqId] = useState<string | null>(null);
-
   // Edit User + Map Link modal
   const [editingUser, setEditingUser] = useState<Profile | null>(null);
   const [editUsername, setEditUsername] = useState("");
@@ -85,11 +82,6 @@ export function AdminUsersLocationsSection({
     type: "ok" | "err";
     text: string;
   } | null>(null);
-
-  const profilesById = useMemo(
-    () => Object.fromEntries(profiles.map((p) => [p.id, p])),
-    [profiles]
-  );
 
   const carsById = useMemo(
     () => Object.fromEntries(cars.map((c) => [c.id, c])),
@@ -404,90 +396,6 @@ export function AdminUsersLocationsSection({
     }
   }
 
-  async function handleApproveRequest(req: LocationRequest) {
-    setBusyReqId(req.id);
-    setFeedback(null);
-    try {
-      let lat = req.lat;
-      let lng = req.lng;
-      let mapUrl = req.map_url;
-
-      if (lat == null || lng == null) {
-        const resolved = await resolveLink(req.map_url);
-        mapUrl = resolved.resolvedUrl;
-        lat = resolved.lat;
-        lng = resolved.lng;
-      }
-
-      const supabase = createClient();
-      const { error: pErr } = await supabase
-        .from("profiles")
-        .update({
-          approved_map_url: mapUrl,
-          approved_lat: lat,
-          approved_lng: lng,
-        })
-        .eq("id", req.user_id);
-      if (pErr) throw pErr;
-
-      const { error: rErr } = await supabase
-        .from("location_requests")
-        .update({
-          status: "approved",
-          lat,
-          lng,
-          map_url: mapUrl,
-          reviewed_by: currentAdminId,
-          reviewed_at: new Date().toISOString(),
-        })
-        .eq("id", req.id);
-      if (rErr) throw rErr;
-
-      await syncUserStopLocation(req.user_id, mapUrl, lat, lng);
-      setFeedback({
-        type: "ok",
-        text: `Approved location for ${
-          profilesById[req.user_id]?.display_name || "student"
-        }!`,
-      });
-      onRefresh();
-    } catch (err) {
-      setFeedback({
-        type: "err",
-        text: err instanceof Error ? err.message : "Failed to approve",
-      });
-    } finally {
-      setBusyReqId(null);
-    }
-  }
-
-  async function handleRejectRequest(req: LocationRequest) {
-    setBusyReqId(req.id);
-    setFeedback(null);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from("location_requests")
-        .update({
-          status: "rejected",
-          admin_note: "Please verify and re-submit your Google Maps pin.",
-          reviewed_by: currentAdminId,
-          reviewed_at: new Date().toISOString(),
-        })
-        .eq("id", req.id);
-      if (error) throw error;
-      setFeedback({ type: "ok", text: "Location request rejected." });
-      onRefresh();
-    } catch (err) {
-      setFeedback({
-        type: "err",
-        text: err instanceof Error ? err.message : "Failed to reject",
-      });
-    } finally {
-      setBusyReqId(null);
-    }
-  }
-
   function openEdit(u: Profile) {
     setEditingUser(u);
     setEditUsername(u.username);
@@ -585,8 +493,6 @@ export function AdminUsersLocationsSection({
     }
   }
 
-  const pinnedCount = profiles.filter((p) => p.approved_lat != null).length;
-
   return (
     <div className="space-y-4">
       {feedback && (
@@ -601,90 +507,25 @@ export function AdminUsersLocationsSection({
         </div>
       )}
 
-      {/* Pending Location Approvals Queue (Prominent when > 0) */}
-      <div
-        className={`rounded-3xl border p-4 shadow-xs space-y-2.5 ${
-          pendingRequests.length > 0
-            ? "bg-amber-50/70 border-amber-300"
-            : "bg-white border-slate-200"
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <MapPin
-              className={`h-4 w-4 ${
-                pendingRequests.length > 0
-                  ? "text-amber-600"
-                  : "text-emerald-600"
-              }`}
-            />
-            <h3 className="text-sm font-bold text-slate-900">
-              Pending Location Approvals ({pendingRequests.length})
-            </h3>
+      {/* Shortcut Strip when Pending Location Requests exist */}
+      {pendingRequests.length > 0 && (
+        <button
+          type="button"
+          onClick={() => onOpenRequests?.()}
+          className="w-full flex items-center justify-between gap-2 rounded-3xl bg-amber-50 border border-amber-300 px-4 py-3 text-left shadow-xs hover:bg-amber-100/70 transition"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Inbox className="h-4 w-4 text-amber-600 shrink-0" />
+            <p className="text-xs font-bold text-amber-950 truncate">
+              {pendingRequests.length} pending student location request
+              {pendingRequests.length === 1 ? "" : "s"} waiting for review
+            </p>
           </div>
-          <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-slate-600 border border-slate-200">
-            {pinnedCount}/{profiles.length} Pins Approved
+          <span className="shrink-0 rounded-full bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white">
+            Open Requests
           </span>
-        </div>
-
-        {pendingRequests.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            All caught up — no pending location requests from students.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {pendingRequests.map((req) => {
-              const user = profilesById[req.user_id];
-              return (
-                <div
-                  key={req.id}
-                  className="rounded-2xl border border-amber-200 bg-white p-3 space-y-2 shadow-2xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 truncate">
-                        {user?.display_name || "Student"} (@{user?.username})
-                      </p>
-                      <p className="text-[11px] text-slate-600 break-all line-clamp-1">
-                        {req.lat && req.lng
-                          ? `Coords: ${req.lat.toFixed(5)}, ${req.lng.toFixed(5)}`
-                          : req.map_url}
-                      </p>
-                    </div>
-                    <a
-                      href={req.map_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 rounded-xl bg-slate-50 border border-slate-200 p-2 text-blue-600 hover:bg-blue-50"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={busyReqId === req.id}
-                      onClick={() => handleApproveRequest(req)}
-                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 py-2 text-xs font-semibold text-white active:scale-95"
-                    >
-                      <Check className="h-3.5 w-3.5" /> Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyReqId === req.id}
-                      onClick={() => handleRejectRequest(req)}
-                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-rose-600 py-2 text-xs font-semibold text-white active:scale-95"
-                    >
-                      <X className="h-3.5 w-3.5" /> Reject
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        </button>
+      )}
 
       {/* Add Single Student + Optional Home Pin & Toggleable Bulk Upload */}
       <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3">
@@ -971,9 +812,13 @@ export function AdminUsersLocationsSection({
                         </button>
                       )}
                       {isPending && (
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                          Pending Review ↑
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenRequests?.()}
+                          className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-200"
+                        >
+                          Pending Request →
+                        </button>
                       )}
                     </div>
                   </div>
