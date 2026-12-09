@@ -51,6 +51,7 @@ import {
   haversineKm,
 } from "@/lib/map-utils";
 import type { PersistentMyGpsState } from "@/lib/use-persistent-gps";
+import { getStopIcon } from "@/lib/stop-icons";
 import type { StopWithDetails } from "@/components/TourMap";
 
 const TourMap = dynamic(() => import("@/components/TourMap"), {
@@ -294,8 +295,9 @@ export function MapTab({
   }, [destStopId, mappableStops, enrichedStops, defaultDestStop]);
 
   const getStopLabel = useCallback((stop: StopWithDetails) => {
+    const icon = getStopIcon(stop.icon_key);
     const names = stop.hosts.map((h) => h.display_name).join(" & ");
-    return `Day ${stop.day_number} • ${stop.title || names || "House Stop"}`;
+    return `${icon.emoji} Day ${stop.day_number} • ${stop.title || names || `${icon.label} Stop`}`;
   }, []);
 
   const carsWithCoords = useMemo(() => {
@@ -911,7 +913,7 @@ export function MapTab({
                   .filter((s) => s.lat != null && s.lng != null)
                   .map((s) => (
                     <option key={`stop:${s.id}`} value={`stop:${s.id}`}>
-                      🏠 {getStopLabel(s)}
+                      {getStopLabel(s)}
                     </option>
                   ))}
               </select>
@@ -1227,10 +1229,11 @@ export function MapTab({
                   arrivalOffsetMins,
                 }) => {
                   const isDest = effectiveDestStop?.id === stop.id;
+                  const stopIcon = getStopIcon(stop.icon_key);
                   const hostNames =
-                    stop.hosts.map((h) => h.display_name).join(" & ") ||
                     stop.title ||
-                    `House #${idx + 1}`;
+                    stop.hosts.map((h) => h.display_name).join(" & ") ||
+                    `${stopIcon.label} #${idx + 1}`;
                   const stopStreetUrl = buildGoogleMapsStreetViewUrl(
                     stop.lat!,
                     stop.lng!
@@ -1267,7 +1270,7 @@ export function MapTab({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <p className="text-xs font-bold text-slate-900 truncate">
-                                {hostNames}
+                                {stopIcon.emoji} {hostNames}
                               </p>
                               <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800">
                                 Day {stop.day_number}
