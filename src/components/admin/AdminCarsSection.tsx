@@ -21,6 +21,8 @@ const CAR_COLORS = [
   "#ef4444",
   "#8b5cf6",
   "#ec4899",
+  "#06b6d4",
+  "#0f172a",
 ];
 
 interface AdminCarsSectionProps {
@@ -92,6 +94,12 @@ export function AdminCarsSection({
         .update({ car_id: carId })
         .eq("id", newHeadId);
     }
+    onRefresh();
+  }
+
+  async function updateCarColor(carId: string, newColor: string) {
+    const supabase = createClient();
+    await supabase.from("cars").update({ color: newColor }).eq("id", carId);
     onRefresh();
   }
 
@@ -171,7 +179,7 @@ export function AdminCarsSection({
           ))}
         </select>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold text-slate-500">
             Pin color:
           </span>
@@ -180,8 +188,9 @@ export function AdminCarsSection({
               key={c}
               type="button"
               onClick={() => setColor(c)}
-              className={`h-6 w-6 rounded-full border-2 ${
-                color === c ? "border-slate-950 scale-110" : "border-white"
+              aria-label={`Select car color ${c}`}
+              className={`h-6 w-6 rounded-full border-2 transition ${
+                color === c ? "border-slate-950 scale-110 ring-2 ring-slate-300" : "border-white"
               }`}
               style={{ backgroundColor: c }}
             />
@@ -265,6 +274,26 @@ export function AdminCarsSection({
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                  Color:
+                </span>
+                {CAR_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => updateCarColor(car.id, c)}
+                    aria-label={`Set ${car.name} color to ${c}`}
+                    className={`h-5 w-5 rounded-full border-2 transition ${
+                      car.color === c
+                        ? "border-slate-950 scale-110 ring-2 ring-slate-300"
+                        : "border-white opacity-80 hover:opacity-100"
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
               </div>
 
               <div>
