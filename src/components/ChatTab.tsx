@@ -30,7 +30,9 @@ import {
   compressImageToLimit,
   deleteFromCloudinary,
   detectMediaKind,
+  inferCloudinaryResourceTypeFromUrl,
   toCloudinaryResourceType,
+  uploadAudioResilient,
   uploadToCloudinary,
 } from "@/lib/cloudinary-client";
 import {
@@ -310,11 +312,14 @@ export function ChatTab({
         "audio/webm;codecs=opus",
         "audio/webm",
         "audio/mp4",
+        "audio/ogg;codecs=opus",
         "audio/ogg",
+        "video/webm",
       ];
-      const supportedMime = mimeOptions.find((m) =>
-        MediaRecorder.isTypeSupported(m)
-      );
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === "function"
+          ? mimeOptions.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
       const recorder = supportedMime
         ? new MediaRecorder(stream, { mimeType: supportedMime })
         : new MediaRecorder(stream);
@@ -347,7 +352,11 @@ export function ChatTab({
     }
     const rec = mediaRecorderRef.current;
     if (rec && rec.state !== "inactive") {
-      rec.stop();
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop race
+      }
     }
     mediaRecorderRef.current = null;
     recordedChunksRef.current = [];
@@ -359,7 +368,7 @@ export function ChatTab({
 
   async function sendVoiceRecording() {
     const rec = mediaRecorderRef.current;
-    if (!rec) return;
+    if (!rec || sending) return;
 
     const secs = Math.max(1, recordSecsRef.current);
     if (recordTimerRef.current) {
@@ -367,17 +376,51 @@ export function ChatTab({
       recordTimerRef.current = null;
     }
 
+    setError(null);
     setSending(true);
     try {
       await new Promise<void>((resolve) => {
-        rec.onstop = () => resolve();
-        if (rec.state !== "inactive") rec.stop();
-        else resolve();
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          setTimeout(resolve, 80);
+        };
+        const guardTimer = setTimeout(finish, 2500);
+        rec.onstop = () => {
+          clearTimeout(guardTimer);
+          finish();
+        };
+        if (rec.state !== "inactive") {
+          try {
+            if (rec.state === "recording" && typeof rec.requestData === "function") {
+              rec.requestData();
+            }
+            rec.stop();
+          } catch {
+            clearTimeout(guardTimer);
+            finish();
+          }
+        } else {
+          clearTimeout(guardTimer);
+          finish();
+        }
       });
 
-      const mime = rec.mimeType || "audio/webm";
-      const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
-      const blob = new Blob(recordedChunksRef.current, { type: mime });
+      const rawMime =
+        rec.mimeType || recordedChunksRef.current[0]?.type || "audio/webm";
+      const cleanMime = rawMime.split(";")[0].trim() || "audio/webm";
+      const ext = cleanMime.includes("mp4") || cleanMime.includes("aac")
+        ? "m4a"
+        : cleanMime.includes("ogg")
+        ? "ogg"
+        : cleanMime.includes("wav")
+        ? "wav"
+        : cleanMime.includes("mpeg")
+        ? "mp3"
+        : "webm";
+
+      const blob = new Blob(recordedChunksRef.current, { type: cleanMime });
       recordStreamRef.current?.getTracks().forEach((t) => t.stop());
       recordStreamRef.current = null;
       mediaRecorderRef.current = null;
@@ -386,14 +429,14 @@ export function ChatTab({
       setRecordingSecs(0);
 
       if (blob.size === 0) {
-        setError("Recorded audio was empty.");
+        setError("Recording was empty — please speak for at least 1 second.");
         return;
       }
 
       const voiceFile = new File([blob], `voice-${Date.now()}.${ext}`, {
-        type: mime,
+        type: cleanMime,
       });
-      const uploaded = await uploadToCloudinary(voiceFile, "chat", "video");
+      const uploaded = await uploadAudioResilient(voiceFile, "chat");
       const supabase = createClient();
 
       const { error: insErr } = await supabase.from("chat_messages").insert({
@@ -409,7 +452,14 @@ export function ChatTab({
 
       setReplyTo(null);
       onRefresh();
+      setTimeout(() => {
+        if (listRef.current) {
+          listRef.current.scrollTop = listRef.current.scrollHeight;
+        }
+      }, 100);
     } catch (err) {
+      setIsRecording(false);
+      setRecordingSecs(0);
       setError(
         err instanceof Error ? err.message : "Failed to send voice note"
       );
@@ -518,12 +568,14 @@ export function ChatTab({
         if (mediaKind === "image") {
           uploadFile = await compressImageToLimit(mediaFile, 2 * 1024 * 1024);
         }
-        const resourceType = toCloudinaryResourceType(mediaKind);
-        const uploaded = await uploadToCloudinary(
-          uploadFile,
-          "chat",
-          resourceType
-        );
+        const uploaded =
+          mediaKind === "audio"
+            ? await uploadAudioResilient(uploadFile, "chat")
+            : await uploadToCloudinary(
+                uploadFile,
+                "chat",
+                toCloudinaryResourceType(mediaKind)
+              );
         mediaUrl = uploaded.url;
         mediaPublicId = uploaded.publicId;
         finalMediaType = mediaKind;
@@ -594,10 +646,10 @@ export function ChatTab({
   async function deleteMessage(msg: ChatMessage) {
     const supabase = createClient();
     if (msg.media_public_id && msg.media_type) {
-      const mapped =
-        msg.media_type === "sticker" || msg.media_type === "image"
-          ? "image"
-          : toCloudinaryResourceType(msg.media_type);
+      const mapped = inferCloudinaryResourceTypeFromUrl(
+        msg.media_url,
+        msg.media_type === "sticker" ? "image" : msg.media_type
+      );
       await deleteFromCloudinary(msg.media_public_id, mapped);
     }
     await supabase
