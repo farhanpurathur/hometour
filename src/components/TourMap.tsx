@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import { Compass, Layers, LocateFixed, Navigation } from "lucide-react";
 import type { Car, CarLocation, Profile, Stop } from "@/lib/types";
+import { getStopIcon } from "@/lib/stop-icons";
 import {
   estimateArrivalClock,
   formatDistance,
@@ -163,10 +164,11 @@ export default function TourMap({
         ? "#2563eb"
         : "#0f172a";
 
+      const stopIcon = getStopIcon(stop.icon_key);
       const hostNames =
-        stop.hosts.map((h) => h.display_name).join(" & ") ||
         stop.title ||
-        `Stop ${index + 1}`;
+        stop.hosts.map((h) => h.display_name).join(" & ") ||
+        `${stopIcon.label} ${index + 1}`;
 
       const icon = L.divIcon({
         className: "custom-stop-pin",
@@ -174,17 +176,17 @@ export default function TourMap({
           display:flex;align-items:center;justify-content:center;
           width:${isSelected ? 36 : 30}px;height:${isSelected ? 36 : 30}px;
           border-radius:9999px;background:${bg};color:#fff;
-          font-weight:700;font-size:${isSelected ? 14 : 12}px;
+          font-weight:700;font-size:${isSelected ? 13 : 11}px;
           border:3px solid #fff;
           box-shadow:0 6px 14px rgba(15,23,42,0.35);
           transform:translate(-50%,-50%);
-        ">${index + 1}</div>`,
+        ">${stop.icon_key && stop.icon_key !== "house" ? stopIcon.emoji : index + 1}</div>`,
         iconSize: [0, 0],
       });
 
       const marker = L.marker([stop.lat!, stop.lng!], { icon }).addTo(layers);
       marker.bindTooltip(
-        `<div style="font-weight:600">Day ${stop.day_number} • ${hostNames}</div>`,
+        `<div style="font-weight:600">${stopIcon.emoji} Day ${stop.day_number} • ${hostNames}</div>`,
         { direction: "top", offset: [0, -16] }
       );
       marker.on("click", () => onSelectStop(stop.id));
