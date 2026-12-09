@@ -30,6 +30,7 @@ import { UploadTab } from "@/components/UploadTab";
 import { ProfileTab } from "@/components/ProfileTab";
 import { AdminTab } from "@/components/AdminTab";
 import { AiAssistantDrawer } from "@/components/AiAssistantDrawer";
+import { usePersistentGps } from "@/lib/use-persistent-gps";
 
 type TabKey = "home" | "map" | "chat" | "upload" | "profile" | "admin";
 
@@ -100,6 +101,18 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
     () => Object.fromEntries(carLocationsList.map((l) => [l.car_id, l])),
     [carLocationsList]
   );
+
+  const myHeadCar = useMemo(
+    () => cars.find((c) => c.head_user_id === currentUser.id) || null,
+    [cars, currentUser.id]
+  );
+
+  const { carGps, personalGps } = usePersistentGps({
+    userId: currentUser.id,
+    myHeadCar,
+    initialCarLocation: myHeadCar ? carLocationsMap[myHeadCar.id] : undefined,
+    onCarLocationUpdated: handleCarLocationUpdated,
+  });
 
   const myLocationRequests = useMemo(
     () => locationRequests.filter((r) => r.user_id === currentUser.id),
@@ -256,6 +269,11 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
         { event: "*", schema: "public", table: "trip_settings" },
         () => refreshAll()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "photos" },
+        () => refreshAll()
+      )
       .subscribe();
 
     return () => {
@@ -316,6 +334,12 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
                   {liveCarsCount} Live
                 </span>
               )}
+              {(carGps.tracking || personalGps.myGpsActive) && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
+                  GPS On
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-slate-400 truncate">
               {settings.batch_name} • Hi, {currentUser.display_name}
@@ -359,7 +383,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             cars={cars}
             carLocations={carLocationsMap}
             settings={settings}
-            onCarLocationUpdated={handleCarLocationUpdated}
+            carGps={carGps}
             onOpenRealMap={handleOpenRealMap}
           />
         )}
@@ -374,6 +398,7 @@ export function HomeTourApp({ initial }: { initial: InitialAppData }) {
             settings={settings}
             initialFocusedCarId={mapFocusCarId}
             initialTargetStopId={mapTargetStopId}
+            personalGps={personalGps}
           />
         )}
 
