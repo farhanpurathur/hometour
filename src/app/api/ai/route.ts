@@ -58,6 +58,13 @@ function extractActionBlock(rawReply: string): {
   }
 }
 
+function stripActionPreview(rawReply: string): string {
+  const actionIdx = rawReply.search(/```action-json/i);
+  let visible = actionIdx >= 0 ? rawReply.slice(0, actionIdx) : rawReply;
+  visible = visible.replace(/`{1,3}(?:a(?:c(?:t(?:i(?:o(?:n(?:-j(?:s(?:o(?:n)?)?)?)?)?)?)?)?)?)?$/i, "");
+  return visible.trimEnd();
+}
+
 export async function POST(request: Request) {
   const supabase = await createClient();
   const {
@@ -87,261 +94,397 @@ export async function POST(request: Request) {
     );
   }
 
-  const [
-    { data: settings },
-    { data: stops },
-    { data: stopHosts },
-    { data: profiles },
-    { data: menuItems },
-    { data: cars },
-    { data: carLocations },
-    { count: photoCount },
-    locationReqRes,
-  ] = await Promise.all([
-    supabase
-      .from("trip_settings")
-      .select("app_name, batch_name, total_days, start_date, announcement")
-      .eq("id", 1)
-      .single(),
-    supabase
-      .from("stops")
-      .select(
-        "id, title, icon_key, day_number, sort_order, planned_time_label, duration_minutes, status, notes, lat, lng"
-      )
-      .order("day_number", { ascending: true })
-      .order("sort_order", { ascending: true }),
-    supabase.from("stop_hosts").select("stop_id, user_id"),
-    supabase
-      .from("profiles")
-      .select(
-        "id, display_name, username, phone, car_id, approved_map_url, approved_lat, approved_lng"
-      ),
-    supabase
-      .from("menu_items")
-      .select("id, stop_id, name, food_type, dietary, icon_key"),
-    supabase.from("cars").select("id, name, color, plate_number, head_user_id"),
-    supabase
-      .from("car_locations")
-      .select("car_id, lat, lng, is_tracking, updated_at"),
-    supabase.from("photos").select("id", { count: "exact", head: true }),
-    isAdmin
-      ? supabase
-          .from("location_requests")
-          .select("id, user_id, map_url, lat, lng, status, created_at")
-          .order("created_at", { ascending: false })
-      : Promise.resolve({ data: [] }),
-  ]);
+  const encoder = new TextEncoder();
 
-  const profileList = (profiles || []) as Array<{
-    id: string;
-    display_name: string;
-    username: string;
-    car_id: string | null;
-    phone?: string | null;
-    approved_map_url?: string | null;
-    approved_lat?: number | null;
-    approved_lng?: number | null;
-  }>;
+  const stream = new ReadableStream({
+    async start(controller) {
+      const emit = (payload: Record<string, unknown>) => {
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+        } catch {
+          // Stream closed by client
+        }
+      };
 
-  const profileMap = new Map(profileList.map((p) => [p.id, p]));
-
-  const safeStops = (stops || []).map((s) => {
-    const hosts = (stopHosts || [])
-      .filter((h) => h.stop_id === s.id)
-      .map((h) => ({
-        id: h.stop_id,
-        user_id: h.user_id,
-        name: profileMap.get(h.user_id)?.display_name || "Student",
-      }));
-    const menu = (menuItems || [])
-      .filter((m) => m.stop_id === s.id)
-      .map((m) => ({
-        id: isAdmin ? m.id : undefined,
-        label: `${m.name} (${m.food_type}, ${m.dietary})`,
-      }));
-    return {
-      stop_id: isAdmin ? s.id : undefined,
-      day: s.day_number,
-      order: s.sort_order,
-      stop_icon: s.icon_key || "house",
-      house_title:
-        s.title ||
-        (hosts.length
-          ? `${hosts.map((h) => h.name).join(" & ")}'s House`
-          : "House Stop"),
-      hosts: hosts.map((h) => h.name),
-      planned_time: s.planned_time_label,
-      duration_minutes: s.duration_minutes,
-      status: s.status,
-      has_coordinates: Boolean(s.lat && s.lng),
-      menu: menu.map((m) => (isAdmin ? `${m.label} [id:${m.id}]` : m.label)),
-      notes: s.notes,
-    };
-  });
-
-  const safeCars = (cars || []).map((c) => {
-    const head = c.head_user_id
-      ? profileMap.get(c.head_user_id)?.display_name || "Unassigned"
-      : "Unassigned";
-    const members = profileList
-      .filter((p) => p.car_id === c.id)
-      .map((p) => p.display_name);
-    const loc = (carLocations || []).find((l) => l.car_id === c.id);
-    return {
-      car_id: isAdmin ? c.id : undefined,
-      car_name: c.name,
-      plate: c.plate_number,
-      head,
-      members,
-      gps_active: Boolean(loc?.is_tracking),
-      last_gps_update: loc?.updated_at || null,
-    };
-  });
-
-  const currentUserProfile = profileMap.get(user.id);
-
-  let systemPrompt = "";
-
-  if (!isAdmin) {
-    const userContext = {
-      role: "user",
-      trip: settings || { app_name: "Home Tour", total_days: 3 },
-      current_user: currentUserProfile?.display_name || "Batchmate",
-      total_batchmates: profileList.length,
-      total_photos_uploaded: photoCount ?? 0,
-      schedule_stops: safeStops,
-      cars: safeCars,
-    };
-
-    systemPrompt = [
-      `You are the cheerful 3D walking tour buddy AI for the "${userContext.trip.app_name}" batch trip app.`,
-      `You are speaking with a regular batchmate/student (NOT the admin).`,
-      `USER LIMITS & SECURITY RULES:`,
-      `1. Answer questions concisely using ONLY the authorized trip context below (schedules, stops, food menus, car groups, live GPS status, and how to use user features like uploading photos or submitting home location for admin approval).`,
-      `2. NEVER reveal or discuss API keys, passwords, phone numbers, internal auth emails, pending/unapproved location requests, or admin-only controls.`,
-      `3. If asked to perform admin actions (approving locations, editing menus, adding/deleting users, changing schedule, creating cars), politely explain that only the Admin can make those changes.`,
-      `4. Use crisp mobile-friendly bullet points and a friendly touch of humor.`,
-      ``,
-      `AUTHORIZED USER DATA (JSON):`,
-      JSON.stringify(userContext),
-    ].join("\n");
-  } else {
-    const pendingRequests = ((locationReqRes.data || []) as Array<{
-      id: string;
-      user_id: string;
-      map_url: string;
-      lat: number | null;
-      lng: number | null;
-      status: string;
-    }>)
-      .filter((r) => r.status === "pending")
-      .map((r) => ({
-        request_id: r.id,
-        user_id: r.user_id,
-        student: profileMap.get(r.user_id)?.display_name || "Student",
-        map_url: r.map_url,
-        has_coords: Boolean(r.lat && r.lng),
-      }));
-
-    const adminContext = {
-      role: "admin",
-      trip: settings || { app_name: "Home Tour", total_days: 3 },
-      current_admin: currentUserProfile?.display_name || "Admin",
-      students: profileList.map((p) => ({
-        user_id: p.id,
-        name: p.display_name,
-        username: p.username,
-        phone: p.phone || null,
-        car_id: p.car_id,
-        has_approved_pin: Boolean(p.approved_lat && p.approved_lng),
-      })),
-      pending_location_requests: pendingRequests,
-      total_photos_uploaded: photoCount ?? 0,
-      schedule_stops: safeStops,
-      cars: safeCars,
-      valid_food_icon_keys: Array.from(VALID_ICON_KEYS),
-      valid_stop_icon_keys: Array.from(VALID_STOP_ICON_KEYS),
-    };
-
-    systemPrompt = [
-      `You are the full-power Admin Copilot for "${adminContext.trip.app_name}" speaking directly with the single Admin (${adminContext.current_admin}).`,
-      `You have full read access to batch schedules, menus, cars, student directory, and pending location requests, AND you can execute ANY Admin action directly when asked!`,
-      `RULES:`,
-      `1. Still NEVER reveal raw API keys, database secrets, or passwords.`,
-      `2. If the Admin asks a question, answer concisely using the live Admin JSON data below.`,
-      `3. If the Admin asks you to PERFORM an action (e.g., update announcement/days, approve/reject location request, add/delete menu item, create stop, join houses, update stop status/day/time, create/assign car, or create a student user), reply briefly AND append ONE fenced block tagged \`\`\`action-json at the very end with {"actions": [...]}.`,
-      `4. Only use exact UUIDs from the JSON below! Supported action schemas:`,
-      `- {"type":"update_trip_settings","batch_name":"string?","total_days":number?,"announcement":"string|null?"}`,
-      `- {"type":"review_location_request","request_id":"uuid","decision":"approved|rejected","note":"string?"}`,
-      `- {"type":"add_menu_item","stop_id":"uuid","name":"string","food_type":"breakfast|lunch|dinner|snack|drink|dessert","dietary":"veg|non_veg|egg|vegan|beverage","icon_key":"one_of_valid_food_icon_keys"}`,
-      `- {"type":"delete_menu_item","menu_item_id":"uuid"}`,
-      `- {"type":"update_stop","stop_id":"uuid","status":"upcoming|current|completed|skipped?","day_number":number?,"planned_time_label":"string?","title":"string?","icon_key":"one_of_valid_stop_icon_keys?","map_url":"string?","lat":number?,"lng":number?,"notes":"string?"}`,
-      `- {"type":"create_stop","host_user_ids":["uuid"]?,"day_number":number,"planned_time_label":"string?","title":"string?","icon_key":"one_of_valid_stop_icon_keys?","map_url":"string?","lat":number?,"lng":number?,"duration_minutes":number?,"notes":"string?"}`,
-      `- {"type":"join_house","user_id":"uuid","stop_id":"uuid"}`,
-      `- {"type":"create_car","name":"string","plate_number":"string?","color":"#hex?","head_user_id":"uuid?"}`,
-      `- {"type":"assign_car","car_id":"uuid","head_user_id":"uuid?","add_member_ids":["uuid"]?}`,
-      `- {"type":"create_user","username":"string","display_name":"string","password":"string(6+ chars)","phone":"string?"}`,
-      ``,
-      `LIVE ADMIN DATA (JSON):`,
-      JSON.stringify(adminContext),
-    ].join("\n");
-  }
-
-  const sanitizedMessages = messages
-    .slice(-10)
-    .map((m: { role?: string; content?: string }) => ({
-      role: m.role === "assistant" ? "assistant" : "user",
-      content: String(m.content || "").slice(0, 1500),
-    }));
-
-  const uniqueModels = Array.from(new Set(FALLBACK_MODELS));
-  let lastError = "AI service temporarily unavailable";
-
-  for (const model of uniqueModels) {
-    try {
-      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "X-Title": "Home Tour AI Assistant",
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...sanitizedMessages,
-          ],
-          max_tokens: 750,
-          temperature: 0.35,
-        }),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        lastError = errText.slice(0, 200);
-        continue;
-      }
-
-      const data = await res.json();
-      const rawReply = data?.choices?.[0]?.message?.content as
-        | string
-        | undefined;
-      if (!rawReply) continue;
-
-      if (!isAdmin) {
-        // Strip any accidental action-json blocks if a non-admin prompt somehow tried
-        const { cleanText } = extractActionBlock(rawReply);
-        return NextResponse.json({
-          reply: cleanText,
-          didMutate: false,
-          model,
+      try {
+        emit({
+          type: "stage",
+          stage: "checking",
+          label: "Checking",
+          detail: "Querying live trip schedule, GPS convoy, and menus...",
+          progress: 16,
         });
-      }
 
-      const { cleanText, actions } = extractActionBlock(rawReply);
-      const executionLogs: string[] = [];
-      let didMutate = false;
+        const [
+          { data: settings },
+          { data: stops },
+          { data: stopHosts },
+          { data: profiles },
+          { data: menuItems },
+          { data: cars },
+          { data: carLocations },
+          { count: photoCount },
+          locationReqRes,
+        ] = await Promise.all([
+          supabase
+            .from("trip_settings")
+            .select("app_name, batch_name, total_days, start_date, announcement")
+            .eq("id", 1)
+            .single(),
+          supabase
+            .from("stops")
+            .select(
+              "id, title, icon_key, day_number, sort_order, planned_time_label, duration_minutes, status, notes, lat, lng"
+            )
+            .order("day_number", { ascending: true })
+            .order("sort_order", { ascending: true }),
+          supabase.from("stop_hosts").select("stop_id, user_id"),
+          supabase
+            .from("profiles")
+            .select(
+              "id, display_name, username, phone, car_id, approved_map_url, approved_lat, approved_lng"
+            ),
+          supabase
+            .from("menu_items")
+            .select("id, stop_id, name, food_type, dietary, icon_key"),
+          supabase
+            .from("cars")
+            .select("id, name, color, plate_number, head_user_id"),
+          supabase
+            .from("car_locations")
+            .select("car_id, lat, lng, is_tracking, updated_at"),
+          supabase.from("photos").select("id", { count: "exact", head: true }),
+          isAdmin
+            ? supabase
+                .from("location_requests")
+                .select("id, user_id, map_url, lat, lng, status, created_at")
+                .order("created_at", { ascending: false })
+            : Promise.resolve({ data: [] }),
+        ]);
+
+        const profileList = (profiles || []) as Array<{
+          id: string;
+          display_name: string;
+          username: string;
+          car_id: string | null;
+          phone?: string | null;
+          approved_map_url?: string | null;
+          approved_lat?: number | null;
+          approved_lng?: number | null;
+        }>;
+
+        const profileMap = new Map(profileList.map((p) => [p.id, p]));
+        const stopsCount = (stops || []).length;
+        const menuCount = (menuItems || []).length;
+        const activeGpsCount = (carLocations || []).filter((l) => l.is_tracking).length;
+        const pendingReqRaw = (locationReqRes.data || []) as Array<{
+          id: string;
+          user_id: string;
+          map_url: string;
+          lat: number | null;
+          lng: number | null;
+          status: string;
+        }>;
+        const pendingReqCount = pendingReqRaw.filter((r) => r.status === "pending").length;
+
+        emit({
+          type: "stage",
+          stage: "found",
+          label: "Found",
+          detail: isAdmin
+            ? `Found ${stopsCount} stops, ${menuCount} dishes, ${(cars || []).length} cars, ${pendingReqCount} pending requests`
+            : `Found ${stopsCount} stops, ${menuCount} dishes & ${activeGpsCount}/${(cars || []).length} live cars`,
+          progress: 42,
+        });
+
+        const safeStops = (stops || []).map((s) => {
+          const hosts = (stopHosts || [])
+            .filter((h) => h.stop_id === s.id)
+            .map((h) => ({
+              user_id: h.user_id,
+              name: profileMap.get(h.user_id)?.display_name || "Student",
+            }));
+          const menu = (menuItems || [])
+            .filter((m) => m.stop_id === s.id)
+            .map((m) => ({
+              id: isAdmin ? m.id : undefined,
+              label: `${m.name} (${m.food_type}, ${m.dietary})`,
+            }));
+          const entry: Record<string, unknown> = {
+            day: s.day_number,
+            order: s.sort_order,
+            icon: s.icon_key || "house",
+            title:
+              s.title ||
+              (hosts.length
+                ? `${hosts.map((h) => h.name).join(" & ")}'s House`
+                : "House Stop"),
+            hosts: hosts.map((h) => h.name),
+            time: s.planned_time_label,
+            mins: s.duration_minutes,
+            status: s.status,
+            pinned: Boolean(s.lat && s.lng),
+          };
+          if (isAdmin) entry.stop_id = s.id;
+          if (menu.length > 0) {
+            entry.menu = menu.map((m) => (isAdmin ? `${m.label} [id:${m.id}]` : m.label));
+          }
+          if (s.notes) entry.notes = s.notes;
+          return entry;
+        });
+
+        const safeCars = (cars || []).map((c) => {
+          const head = c.head_user_id
+            ? profileMap.get(c.head_user_id)?.display_name || "Unassigned"
+            : "Unassigned";
+          const members = profileList
+            .filter((p) => p.car_id === c.id)
+            .map((p) => p.display_name);
+          const loc = (carLocations || []).find((l) => l.car_id === c.id);
+          const carEntry: Record<string, unknown> = {
+            name: c.name,
+            head,
+            members,
+            gps_active: Boolean(loc?.is_tracking),
+          };
+          if (isAdmin) carEntry.car_id = c.id;
+          if (c.plate_number) carEntry.plate = c.plate_number;
+          if (loc?.updated_at) carEntry.last_gps = loc.updated_at;
+          return carEntry;
+        });
+
+        const currentUserProfile = profileMap.get(user.id);
+
+        let systemPrompt = "";
+
+        if (!isAdmin) {
+          const userContext = {
+            role: "user",
+            trip: settings || { app_name: "Home Tour", total_days: 3 },
+            current_user: currentUserProfile?.display_name || "Batchmate",
+            total_batchmates: profileList.length,
+            total_photos_uploaded: photoCount ?? 0,
+            schedule_stops: safeStops,
+            cars: safeCars,
+          };
+
+          systemPrompt = [
+            `You are the cheerful 3D tour buddy AI for "${userContext.trip.app_name}".`,
+            `Speaking with a regular batchmate/student (NOT admin). Be fast, clear, and concise.`,
+            `RULES:`,
+            `1. Answer directly using ONLY the trip context below (schedules, stops, menus, cars, GPS status, user actions).`,
+            `2. NEVER reveal API keys, passwords, phone numbers, internal emails, pending requests, or admin controls.`,
+            `3. If asked for admin actions, politely note only the Admin can perform them.`,
+            `4. Use crisp mobile-friendly bullets and a friendly tone.`,
+            `DATA:`,
+            JSON.stringify(userContext),
+          ].join("\n");
+        } else {
+          const pendingRequests = pendingReqRaw
+            .filter((r) => r.status === "pending")
+            .map((r) => ({
+              request_id: r.id,
+              user_id: r.user_id,
+              student: profileMap.get(r.user_id)?.display_name || "Student",
+              map_url: r.map_url,
+              has_coords: Boolean(r.lat && r.lng),
+            }));
+
+          const adminContext = {
+            role: "admin",
+            trip: settings || { app_name: "Home Tour", total_days: 3 },
+            current_admin: currentUserProfile?.display_name || "Admin",
+            students: profileList.map((p) => ({
+              user_id: p.id,
+              name: p.display_name,
+              username: p.username,
+              car_id: p.car_id,
+              pinned: Boolean(p.approved_lat && p.approved_lng),
+              ...(p.phone ? { phone: p.phone } : {}),
+            })),
+            pending_location_requests: pendingRequests,
+            total_photos_uploaded: photoCount ?? 0,
+            schedule_stops: safeStops,
+            cars: safeCars,
+            valid_food_icon_keys: Array.from(VALID_ICON_KEYS),
+            valid_stop_icon_keys: Array.from(VALID_STOP_ICON_KEYS),
+          };
+
+          systemPrompt = [
+            `You are the fast Admin Copilot for "${adminContext.trip.app_name}" speaking with Admin (${adminContext.current_admin}).`,
+            `RULES:`,
+            `1. NEVER reveal raw API keys, secrets, or passwords.`,
+            `2. Answer concisely using the live Admin JSON data below.`,
+            `3. To PERFORM an admin action, reply briefly AND append ONE fenced block \`\`\`action-json at the very end with {"actions":[...]}.`,
+            `4. Use ONLY exact UUIDs from the JSON below. Schemas:`,
+            `- {"type":"update_trip_settings","batch_name":"string?","total_days":number?,"announcement":"string|null?"}`,
+            `- {"type":"review_location_request","request_id":"uuid","decision":"approved|rejected","note":"string?"}`,
+            `- {"type":"add_menu_item","stop_id":"uuid","name":"string","food_type":"breakfast|lunch|dinner|snack|drink|dessert","dietary":"veg|non_veg|egg|vegan|beverage","icon_key":"one_of_valid_food_icon_keys"}`,
+            `- {"type":"delete_menu_item","menu_item_id":"uuid"}`,
+            `- {"type":"update_stop","stop_id":"uuid","status":"upcoming|current|completed|skipped?","day_number":number?,"planned_time_label":"string?","title":"string?","icon_key":"one_of_valid_stop_icon_keys?","map_url":"string?","lat":number?,"lng":number?,"notes":"string?"}`,
+            `- {"type":"create_stop","host_user_ids":["uuid"]?,"day_number":number,"planned_time_label":"string?","title":"string?","icon_key":"one_of_valid_stop_icon_keys?","map_url":"string?","lat":number?,"lng":number?,"duration_minutes":number?,"notes":"string?"}`,
+            `- {"type":"join_house","user_id":"uuid","stop_id":"uuid"}`,
+            `- {"type":"create_car","name":"string","plate_number":"string?","color":"#hex?","head_user_id":"uuid?"}`,
+            `- {"type":"assign_car","car_id":"uuid","head_user_id":"uuid?","add_member_ids":["uuid"]?}`,
+            `- {"type":"create_user","username":"string","display_name":"string","password":"string(6+ chars)","phone":"string?"}`,
+            `DATA:`,
+            JSON.stringify(adminContext),
+          ].join("\n");
+        }
+
+        const sanitizedMessages = messages
+          .slice(-8)
+          .map((m: { role?: string; content?: string }) => ({
+            role: m.role === "assistant" ? "assistant" : "user",
+            content: String(m.content || "").slice(0, 1500),
+          }));
+
+        emit({
+          type: "stage",
+          stage: "analyzing",
+          label: "Analyzing",
+          detail: "Synthesizing query with live trip context...",
+          progress: 58,
+        });
+
+        const uniqueModels = Array.from(new Set(FALLBACK_MODELS));
+        let lastError = "AI service temporarily unavailable";
+
+        for (const model of uniqueModels) {
+          const timeoutController = new AbortController();
+          const connectTimer = setTimeout(() => timeoutController.abort(), 12000);
+          try {
+            const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+              method: "POST",
+              signal: timeoutController.signal,
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+                "X-Title": "Home Tour AI Assistant",
+              },
+              body: JSON.stringify({
+                model,
+                messages: [
+                  { role: "system", content: systemPrompt },
+                  ...sanitizedMessages,
+                ],
+                max_tokens: 550,
+                temperature: 0.35,
+                stream: true,
+              }),
+            });
+
+            if (!res.ok || !res.body) {
+              clearTimeout(connectTimer);
+              const errText = await res.text().catch(() => "");
+              lastError = errText.slice(0, 200) || `HTTP ${res.status}`;
+              emit({
+                type: "stage",
+                stage: "analyzing",
+                label: "Analyzing",
+                detail: "Switching to fast backup model...",
+                progress: 56,
+              });
+              continue;
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let sseBuffer = "";
+            let rawReply = "";
+            let sentStructuringStage = false;
+            let lastEmitAt = 0;
+
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                sseBuffer += decoder.decode(value, { stream: true });
+
+                const lines = sseBuffer.split("\n");
+                sseBuffer = lines.pop() ?? "";
+
+                for (const line of lines) {
+                  const trimmed = line.trim();
+                  if (!trimmed || trimmed.startsWith(":")) continue;
+                  if (!trimmed.startsWith("data:")) continue;
+                  const payload = trimmed.slice(5).trim();
+                  if (payload === "[DONE]") continue;
+
+                  try {
+                    const parsed = JSON.parse(payload) as {
+                      choices?: Array<{ delta?: { content?: string } }>;
+                    };
+                    const piece = parsed?.choices?.[0]?.delta?.content;
+                    if (!piece) continue;
+                    rawReply += piece;
+
+                    if (!sentStructuringStage) {
+                      sentStructuringStage = true;
+                      clearTimeout(connectTimer);
+                      emit({
+                        type: "stage",
+                        stage: "structuring",
+                        label: "Structuring",
+                        detail: "Structuring crisp mobile-friendly answer...",
+                        progress: 74,
+                      });
+                    }
+
+                    const now = Date.now();
+                    if (now - lastEmitAt >= 65) {
+                      lastEmitAt = now;
+                      const visible = stripActionPreview(rawReply);
+                      if (visible) {
+                        emit({
+                          type: "delta",
+                          content: visible,
+                          progress: Math.min(90, 74 + Math.floor(visible.length / 28)),
+                        });
+                      }
+                    }
+                  } catch {
+                    // Ignore partial SSE JSON chunk
+                  }
+                }
+              }
+            } finally {
+              clearTimeout(connectTimer);
+            }
+
+            if (!rawReply.trim()) continue;
+
+            if (!isAdmin) {
+              const { cleanText } = extractActionBlock(rawReply);
+              emit({
+                type: "stage",
+                stage: "done",
+                label: "Ready",
+                detail: "Verified against live trip database",
+                progress: 100,
+              });
+              emit({
+                type: "done",
+                reply: cleanText,
+                didMutate: false,
+                model,
+              });
+              return;
+            }
+
+            const { cleanText, actions } = extractActionBlock(rawReply);
+            const executionLogs: string[] = [];
+            let didMutate = false;
+
+            if (actions.length > 0) {
+              emit({
+                type: "stage",
+                stage: "executing",
+                label: "Executing",
+                detail: `Applying ${actions.length} admin update${actions.length > 1 ? "s" : ""}...`,
+                progress: 93,
+              });
+            }
 
       if (actions.length > 0) {
         const {
@@ -669,20 +812,59 @@ export async function POST(request: Request) {
         }
       }
 
-      const finalReply =
-        executionLogs.length > 0
-          ? `${cleanText ? `${cleanText}\n\n` : ""}${executionLogs.join("\n")}`
-          : cleanText;
+            const finalReply =
+              executionLogs.length > 0
+                ? `${cleanText ? `${cleanText}\n\n` : ""}${executionLogs.join("\n")}`
+                : cleanText;
 
-      return NextResponse.json({
-        reply: finalReply,
-        didMutate,
-        model,
-      });
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : "Network error";
-    }
-  }
+            emit({
+              type: "stage",
+              stage: "done",
+              label: "Ready",
+              detail: didMutate ? "Updates saved & response ready" : "Response ready",
+              progress: 100,
+            });
+            emit({
+              type: "done",
+              reply: finalReply,
+              didMutate,
+              model,
+            });
+            return;
+          } catch (e) {
+            clearTimeout(connectTimer);
+            lastError =
+              e instanceof Error && e.name === "AbortError"
+                ? "Model timed out, switching..."
+                : e instanceof Error
+                ? e.message
+                : "Network error";
+          }
+        }
 
-  return NextResponse.json({ error: lastError }, { status: 502 });
+        emit({ type: "error", error: lastError });
+      } catch (outerErr) {
+        emit({
+          type: "error",
+          error:
+            outerErr instanceof Error
+              ? outerErr.message
+              : "AI service temporarily unavailable",
+        });
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // Already closed
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+    },
+  });
 }
