@@ -35,7 +35,8 @@ export default async function HomePage() {
     supabase
       .from("photos")
       .select("*")
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false })
+      .limit(120),
     supabase.from("cars").select("*").order("name"),
     supabase.from("car_locations").select("*"),
     supabase
@@ -45,11 +46,13 @@ export default async function HomePage() {
     supabase
       .from("chat_messages")
       .select("*")
-      .order("created_at", { ascending: true })
-      .limit(200),
+      .order("created_at", { ascending: false })
+      .limit(80),
     supabase.from("chat_reactions").select("*"),
     supabase.from("trip_settings").select("*").eq("id", 1).single(),
   ]);
+
+  const initialMessages = (cmRes.data || []).slice().reverse();
 
   const profiles = (pRes.data || []) as Profile[];
   const currentUser =
@@ -91,7 +94,7 @@ export default async function HomePage() {
     cars: cRes.data || [],
     carLocations: clRes.data || [],
     locationRequests: lrRes.data || [],
-    messages: cmRes.data || [],
+    messages: initialMessages,
     reactions: crRes.data || [],
     settings,
   };

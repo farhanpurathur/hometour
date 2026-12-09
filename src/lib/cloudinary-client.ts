@@ -160,6 +160,44 @@ export function inferCloudinaryResourceTypeFromUrl(
   return toCloudinaryResourceType(fallback);
 }
 
+export function optimizeCloudinaryImageUrl(
+  url: string | null | undefined,
+  width = 720
+): string {
+  if (!url) return "";
+  if (
+    !url.includes("res.cloudinary.com") ||
+    !url.includes("/image/upload/") ||
+    url.includes("/image/upload/f_auto") ||
+    url.toLowerCase().endsWith(".svg")
+  ) {
+    return url;
+  }
+  return url.replace(
+    "/image/upload/",
+    `/image/upload/f_auto,q_auto:good,w_${width},c_limit/`
+  );
+}
+
+export function getCloudinaryVideoPosterUrl(
+  url: string | null | undefined,
+  width = 640
+): string | undefined {
+  if (
+    !url ||
+    !url.includes("res.cloudinary.com") ||
+    !url.includes("/video/upload/")
+  ) {
+    return undefined;
+  }
+  return url
+    .replace(
+      "/video/upload/",
+      `/video/upload/so_0,f_jpg,q_auto:good,w_${width},c_limit/`
+    )
+    .replace(/\.[a-z0-9]+(\?.*)?$/i, ".jpg$1");
+}
+
 export async function deleteFromCloudinary(
   publicId: string,
   resourceType: "image" | "video" | "raw" | "audio" = "image"

@@ -54,6 +54,7 @@ export interface LocationRequest {
 export interface Stop {
   id: string;
   title: string | null;
+  icon_key?: string | null;
   day_number: number;
   sort_order: number;
   map_url: string | null;
