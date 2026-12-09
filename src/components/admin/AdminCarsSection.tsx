@@ -110,6 +110,23 @@ export function AdminCarsSection({
     onRefresh();
   }
 
+  async function removeCarPinnedLocation(carId: string) {
+    const supabase = createClient();
+    await supabase
+      .from("car_locations")
+      .update({
+        lat: null,
+        lng: null,
+        heading: null,
+        speed: null,
+        accuracy: null,
+        is_tracking: false,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("car_id", carId);
+    onRefresh();
+  }
+
   return (
     <div className="space-y-4">
       <form
@@ -219,16 +236,25 @@ export function AdminCarsSection({
                         : "⚪ Offline — Head taps Share GPS on Home"}
                     </p>
                     {loc?.lat != null && loc?.lng != null && (
-                      <a
-                        href={buildGoogleMapsViewUrl(loc.lat, loc.lng)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 hover:underline"
-                      >
-                        <MapPin className="h-2.5 w-2.5" />
-                        {loc.lat.toFixed(4)}, {loc.lng.toFixed(4)}
-                        <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <a
+                          href={buildGoogleMapsViewUrl(loc.lat, loc.lng)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 hover:underline"
+                        >
+                          <MapPin className="h-2.5 w-2.5" />
+                          {loc.lat.toFixed(4)}, {loc.lng.toFixed(4)}
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => removeCarPinnedLocation(car.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                        >
+                          <Trash2 className="h-2.5 w-2.5" /> Remove Pin
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

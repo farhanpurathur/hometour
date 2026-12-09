@@ -1,6 +1,13 @@
 "use client";
 
-import { ExternalLink, MapPin, Radio, ShieldCheck, Square } from "lucide-react";
+import {
+  ExternalLink,
+  MapPin,
+  Radio,
+  ShieldCheck,
+  Square,
+  Trash2,
+} from "lucide-react";
 import { buildGoogleMapsViewUrl } from "@/lib/map-utils";
 import type { PersistentCarGpsState } from "@/lib/use-persistent-gps";
 import type { Car, CarLocation } from "@/lib/types";
@@ -19,11 +26,13 @@ export function CarHeadTracker({
   const {
     tracking,
     pinningOnce,
+    removingPin,
     statusText,
     error,
     startTracking,
     stopTracking,
     pinCurrentSpotOnce,
+    removePinnedLocation,
   } = gpsState;
 
   const hasSavedCoords =
@@ -90,23 +99,35 @@ export function CarHeadTracker({
       </div>
 
       {hasSavedCoords && (
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 border border-emerald-100 px-2.5 py-1.5 text-[10px] text-slate-600">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/80 border border-emerald-100 px-2.5 py-1.5 text-[10px] text-slate-600">
           <span>
             {currentLocation?.is_tracking ? "🟢 Live" : "📍 Last pin"}:{" "}
             {currentLocation!.lat!.toFixed(5)},{" "}
             {currentLocation!.lng!.toFixed(5)}
           </span>
-          <a
-            href={buildGoogleMapsViewUrl(
-              currentLocation!.lat!,
-              currentLocation!.lng!
-            )}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-semibold text-blue-600 hover:underline"
-          >
-            Verify on Maps <ExternalLink className="h-2.5 w-2.5" />
-          </a>
+          <div className="flex items-center gap-2.5">
+            <a
+              href={buildGoogleMapsViewUrl(
+                currentLocation!.lat!,
+                currentLocation!.lng!
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold text-blue-600 hover:underline"
+            >
+              Verify on Maps <ExternalLink className="h-2.5 w-2.5" />
+            </a>
+            <button
+              type="button"
+              onClick={removePinnedLocation}
+              disabled={removingPin}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-50 border border-rose-200 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              title="Remove pinned car location from map"
+            >
+              <Trash2 className="h-2.5 w-2.5" />
+              {removingPin ? "Removing..." : "Remove Pin"}
+            </button>
+          </div>
         </div>
       )}
 
