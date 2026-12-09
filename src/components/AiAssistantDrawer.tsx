@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Send, ShieldCheck, X } from "lucide-react";
+import { Check, Loader2, Send, ShieldCheck, X } from "lucide-react";
 import type { UserRole } from "@/lib/types";
 import {
   MascotFace3D,
@@ -21,6 +21,37 @@ interface AiMessage {
   role: "user" | "assistant";
   content: string;
 }
+
+type ProgressStageKey =
+  | "checking"
+  | "found"
+  | "analyzing"
+  | "structuring"
+  | "executing"
+  | "done";
+
+interface AiProgressState {
+  stage: ProgressStageKey;
+  label: string;
+  detail: string;
+  progress: number;
+}
+
+const PROGRESS_MILESTONES: Array<{ key: ProgressStageKey; label: string }> = [
+  { key: "checking", label: "Checking" },
+  { key: "found", label: "Found" },
+  { key: "analyzing", label: "Analyzing" },
+  { key: "structuring", label: "Structuring" },
+];
+
+const STAGE_ORDER: Record<ProgressStageKey, number> = {
+  checking: 0,
+  found: 1,
+  analyzing: 2,
+  structuring: 3,
+  executing: 4,
+  done: 5,
+};
 
 const USER_QUICK_PROMPTS = [
   "What is the Day 1 schedule?",
@@ -50,6 +81,8 @@ export function AiAssistantDrawer({
   const [dockSide, setDockSide] = useState<AiDockSide>("bottom");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [progressState, setProgressState] = useState<AiProgressState | null>(null);
+  const [streamingReply, setStreamingReply] = useState("");
   const [headerMood, setHeaderMood] = useState<MascotMood>("cool");
   const [messages, setMessages] = useState<AiMessage[]>(() => [
     {
@@ -98,6 +131,13 @@ export function AiAssistantDrawer({
     setMessages(nextMessages);
     setInput("");
     setLoading(true);
+    setStreamingReply("");
+    setProgressState({
+      stage: "checking",
+      label: "Checking",
+      detail: "Connecting to live trip database, GPS convoy & menus...",
+      progress: 12,
+    });
     setHeaderMood("thinking");
 
     setTimeout(() => {
@@ -113,19 +153,107 @@ export function AiAssistantDrawer({
         body: JSON.stringify({ messages: nextMessages }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Assistant unavailable right now");
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Assistant unavailable right now");
+        }
+        if (data.didMutate) {
+          onDataMutated?.();
+        }
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: data.reply },
+        ]);
+      } else {
+        if (!res.ok || !res.body) {
+          throw new Error("Assistant unavailable right now");
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalReply = "";
+        let finalDidMutate = false;
+
+        const handleNdjsonLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          const event = JSON.parse(trimmed) as {
+            type?: string;
+            stage?: ProgressStageKey;
+            label?: string;
+            detail?: string;
+            progress?: number;
+            content?: string;
+            reply?: string;
+            didMutate?: boolean;
+            error?: string;
+          };
+
+          if (event.type === "stage" && event.stage) {
+            setProgressState({
+              stage: event.stage,
+              label: event.label || "Working",
+              detail: event.detail || "",
+              progress: typeof event.progress === "number" ? event.progress : 50,
+            });
+          } else if (event.type === "delta" && typeof event.content === "string") {
+            setStreamingReply(event.content);
+            if (typeof event.progress === "number") {
+              setProgressState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      progress: Math.max(prev.progress, event.progress || prev.progress),
+                    }
+                  : {
+                      stage: "structuring",
+                      label: "Structuring",
+                      detail: "Structuring crisp mobile-friendly answer...",
+                      progress: event.progress || 78,
+                    }
+              );
+            }
+          } else if (event.type === "done") {
+            finalReply = event.reply || "";
+            finalDidMutate = Boolean(event.didMutate);
+          } else if (event.type === "error") {
+            throw new Error(event.error || "Assistant unavailable right now");
+          }
+
+          if (scrollRef.current) {
+            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            handleNdjsonLine(line);
+          }
+        }
+        if (buffer.trim()) {
+          handleNdjsonLine(buffer);
+        }
+
+        if (!finalReply) {
+          throw new Error("Empty response from assistant");
+        }
+        if (finalDidMutate) {
+          onDataMutated?.();
+        }
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: finalReply },
+        ]);
       }
 
-      if (data.didMutate) {
-        onDataMutated?.();
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: data.reply },
-      ]);
       setHeaderMood("happy");
       setTimeout(() => setHeaderMood("wink"), 2600);
     } catch (err) {
@@ -142,6 +270,8 @@ export function AiAssistantDrawer({
       ]);
     } finally {
       setLoading(false);
+      setStreamingReply("");
+      setProgressState(null);
       setTimeout(() => {
         if (scrollRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -298,10 +428,104 @@ export function AiAssistantDrawer({
                   </div>
                 </div>
               ))}
+              {loading && streamingReply && (
+                <div className="flex justify-start">
+                  <div className="max-w-[85%] rounded-2xl rounded-bl-sm bg-white px-3.5 py-2.5 text-xs leading-relaxed text-slate-800 border border-slate-200 shadow-2xs whitespace-pre-wrap">
+                    {streamingReply}
+                    <span className="inline-block ml-0.5 h-3.5 w-1.5 align-middle rounded-xs bg-indigo-500 animate-pulse" />
+                  </div>
+                </div>
+              )}
               {loading && (
-                <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                  {isAdmin ? "Working on it..." : "Checking trip details..."}
+                <div
+                  className={`rounded-2xl border p-3 shadow-xs space-y-2.5 ${
+                    isAdmin
+                      ? "bg-amber-50/70 border-amber-200/80"
+                      : "bg-white border-indigo-100"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Loader2
+                        className={`h-3.5 w-3.5 shrink-0 animate-spin ${
+                          isAdmin ? "text-amber-600" : "text-indigo-600"
+                        }`}
+                      />
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider truncate ${
+                          isAdmin ? "text-amber-900" : "text-indigo-900"
+                        }`}
+                      >
+                        {progressState?.label || "Checking"}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                        isAdmin ? "text-amber-700" : "text-indigo-600"
+                      }`}
+                    >
+                      {progressState?.progress ?? 12}%
+                    </span>
+                  </div>
+
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ease-out ${
+                        isAdmin
+                          ? "bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600"
+                          : "bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-600"
+                      }`}
+                      style={{
+                        width: `${Math.max(8, progressState?.progress ?? 12)}%`,
+                      }}
+                    />
+                  </div>
+
+                  <p className="text-[11px] font-medium text-slate-600 leading-snug">
+                    {progressState?.detail ||
+                      (isAdmin
+                        ? "Checking trip records..."
+                        : "Checking live trip details...")}
+                  </p>
+
+                  <div className="grid grid-cols-4 gap-1 pt-0.5">
+                    {PROGRESS_MILESTONES.map((step) => {
+                      const activeRank =
+                        STAGE_ORDER[progressState?.stage || "checking"];
+                      const stepRank = STAGE_ORDER[step.key];
+                      const isDone = activeRank > stepRank;
+                      const isActive = activeRank === stepRank;
+                      return (
+                        <div
+                          key={step.key}
+                          className={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[9.5px] font-bold transition-colors ${
+                            isDone
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200/70"
+                              : isActive
+                              ? isAdmin
+                                ? "bg-amber-100 text-amber-900 border border-amber-300"
+                                : "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                              : "bg-slate-100/80 text-slate-400 border border-transparent"
+                          }`}
+                        >
+                          {isDone ? (
+                            <Check className="h-2.5 w-2.5 shrink-0" />
+                          ) : (
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                isActive
+                                  ? isAdmin
+                                    ? "bg-amber-600 animate-pulse"
+                                    : "bg-indigo-600 animate-pulse"
+                                  : "bg-slate-300"
+                              }`}
+                            />
+                          )}
+                          <span className="truncate">{step.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
