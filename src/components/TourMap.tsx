@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
-import { Compass, LocateFixed, Navigation } from "lucide-react";
+import { Compass, Layers, LocateFixed, Navigation } from "lucide-react";
 import type { Car, CarLocation, Profile, Stop } from "@/lib/types";
 import {
   estimateArrivalClock,
@@ -25,6 +25,7 @@ interface TourMapProps {
   directionsOrigin?: { lat: number; lng: number; label: string } | null;
   directionsDest?: { lat: number; lng: number; label: string } | null;
   directionsCoords?: [number, number][] | null;
+  focusedStepPoint?: { lat: number; lng: number; label: string } | null;
   myLocation?: { lat: number; lng: number } | null;
   onSelectStop: (stopId: string) => void;
   onRouteMetrics?: (metrics: {
@@ -33,6 +34,8 @@ interface TourMapProps {
     legToSelected?: { distanceKm: number; durationMin: number; fromLabel: string };
   }) => void;
 }
+
+type TileStyle = "street" | "satellite" | "terrain";
 
 export default function TourMap({
   stops,
@@ -44,16 +47,19 @@ export default function TourMap({
   directionsOrigin,
   directionsDest,
   directionsCoords,
+  focusedStepPoint,
   myLocation,
   onSelectStop,
   onRouteMetrics,
 }: TourMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const layersRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const directionLayerRef = useRef<L.LayerGroup | null>(null);
   const carMarkersRef = useRef<L.LayerGroup | null>(null);
+  const [tileStyle, setTileStyle] = useState<TileStyle>("street");
   const [routeSummary, setRouteSummary] = useState<{
     distanceKm: number;
     durationMin: number;
@@ -73,10 +79,14 @@ export default function TourMap({
       zoomControl: false,
     });
 
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap",
-      maxZoom: 19,
-    }).addTo(map);
+    const baseTiles = L.tileLayer(
+      "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {
+        attribution: "&copy; OpenStreetMap",
+        maxZoom: 19,
+      }
+    ).addTo(map);
+    tileLayerRef.current = baseTiles;
 
     L.control.zoom({ position: "bottomright" }).addTo(map);
 
@@ -95,8 +105,40 @@ export default function TourMap({
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
     };
   }, []);
+
+  // Switch tile layer cleanly (Street / Satellite / Terrain like Google Maps)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+
+    const tileUrls: Record<TileStyle, { url: string; attribution: string }> = {
+      street: {
+        url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        attribution: "&copy; OpenStreetMap",
+      },
+      satellite: {
+        url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attribution: "&copy; Esri Satellite",
+      },
+      terrain: {
+        url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+        attribution: "&copy; OpenTopoMap",
+      },
+    };
+
+    const spec = tileUrls[tileStyle];
+    tileLayerRef.current = L.tileLayer(spec.url, {
+      attribution: spec.attribution,
+      maxZoom: 19,
+    }).addTo(map);
+    tileLayerRef.current.bringToBack();
+  }, [tileStyle]);
 
   // Render stops & OSRM route whenever stops or selection changes
   useEffect(() => {
@@ -320,7 +362,26 @@ export default function TourMap({
 
       map.fitBounds(directionsCoords, { padding: [46, 46], maxZoom: 15 });
     }
-  }, [directionsCoords, directionsOrigin, directionsDest, myLocation]);
+
+    if (focusedStepPoint) {
+      const stepIcon = L.divIcon({
+        className: "dir-step-focus-pin",
+        html: `<div style="transform:translate(-50%,-50%);background:#f59e0b;color:#fff;width:18px;height:18px;border-radius:9999px;border:3px solid #fff;box-shadow:0 0 0 6px rgba(245,158,11,0.35);"></div>`,
+        iconSize: [0, 0],
+      });
+      L.marker([focusedStepPoint.lat, focusedStepPoint.lng], {
+        icon: stepIcon,
+      })
+        .bindTooltip(focusedStepPoint.label, {
+          direction: "top",
+          permanent: true,
+        })
+        .addTo(dirLayer);
+      map.setView([focusedStepPoint.lat, focusedStepPoint.lng], 16, {
+        animate: true,
+      });
+    }
+  }, [directionsCoords, directionsOrigin, directionsDest, myLocation, focusedStepPoint]);
 
   // Pan to focused car when tapped from convoy strip
   useEffect(() => {
@@ -433,8 +494,24 @@ export default function TourMap({
         </div>
       )}
 
-      {/* Map action buttons */}
+      {/* Map action buttons (Fit, Convoy, Street/Satellite/Terrain layers) */}
       <div className="absolute top-3 right-3 z-[400] flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            setTileStyle((cur) =>
+              cur === "street"
+                ? "satellite"
+                : cur === "satellite"
+                ? "terrain"
+                : "street"
+            )
+          }
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-slate-800 shadow-md border border-slate-200 active:scale-95"
+          title={`Map View: ${tileStyle} (Tap to switch Street / Satellite / Terrain)`}
+        >
+          <Layers className="h-4 w-4" />
+        </button>
         <button
           type="button"
           onClick={fitAll}
