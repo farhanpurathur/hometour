@@ -89,49 +89,64 @@ export function MascotFace3D({
         ry="5"
         fill="url(#groundShadow)"
         animate={isWalking ? { rx: [18, 22, 18] } : { rx: 20 }}
-        transition={{ repeat: Infinity, duration: 0.55 }}
+        transition={{ repeat: Infinity, duration: 0.7 }}
       />
 
-      {/* Left Leg */}
+      {/* Left Leg (in-place dance tap groove) */}
       <motion.g
         style={{ transformOrigin: "34px 66px" }}
-        animate={isWalking ? { rotate: [-22, 22, -22] } : { rotate: 0 }}
-        transition={{ repeat: Infinity, duration: 0.55, ease: "easeInOut" }}
+        animate={
+          isWalking ? { rotate: [-9, 7, -9], y: [0, -1.5, 0] } : { rotate: 0, y: 0 }
+        }
+        transition={{ repeat: Infinity, duration: 0.7, ease: "easeInOut" }}
       >
         <rect x="29" y="64" width="9" height="17" rx="4.5" fill="#1e293b" />
         <rect x="28" y="77" width="13" height="7" rx="3.5" fill="#f8fafc" />
         <rect x="28" y="81" width="13" height="3" rx="1.5" fill="#10b981" />
       </motion.g>
 
-      {/* Right Leg */}
+      {/* Right Leg (in-place dance tap groove) */}
       <motion.g
         style={{ transformOrigin: "46px 66px" }}
-        animate={isWalking ? { rotate: [22, -22, 22] } : { rotate: 0 }}
-        transition={{ repeat: Infinity, duration: 0.55, ease: "easeInOut" }}
+        animate={
+          isWalking ? { rotate: [7, -9, 7], y: [-1.5, 0, -1.5] } : { rotate: 0, y: 0 }
+        }
+        transition={{ repeat: Infinity, duration: 0.7, ease: "easeInOut" }}
       >
         <rect x="42" y="64" width="9" height="17" rx="4.5" fill="#334155" />
         <rect x="41" y="77" width="13" height="7" rx="3.5" fill="#ffffff" />
         <rect x="41" y="81" width="13" height="3" rx="1.5" fill="#10b981" />
       </motion.g>
 
-      {/* Back Arm */}
+      {/* Back Arm (happy dance sway) */}
       <motion.g
         style={{ transformOrigin: "26px 46px" }}
-        animate={isWalking ? { rotate: [24, -24, 24] } : { rotate: -6 }}
-        transition={{ repeat: Infinity, duration: 0.55, ease: "easeInOut" }}
+        animate={isWalking ? { rotate: [16, -34, 16] } : { rotate: -6 }}
+        transition={{ repeat: Infinity, duration: 0.7, ease: "easeInOut" }}
       >
         <rect x="19" y="45" width="8" height="18" rx="4" fill="#1d4ed8" />
         <circle cx="23" cy="64" r="4" fill="url(#skin3d)" />
       </motion.g>
 
       {/* 3D Backpack */}
-      <rect x="17" y="42" width="12" height="22" rx="6" fill="url(#pack3d)" />
-      <rect x="19" y="46" width="4" height="10" rx="2" fill="#fda4af" opacity="0.45" />
-
-      {/* 3D Torso Hoodie */}
       <motion.g
-        animate={isWalking ? { y: [0, -2.5, 0] } : { y: 0 }}
-        transition={{ repeat: Infinity, duration: 0.275, ease: "easeInOut" }}
+        animate={isWalking ? { y: [0, -3.5, 0], rotate: [-2.5, 2.5, -2.5] } : { y: 0, rotate: 0 }}
+        transition={{ repeat: Infinity, duration: 0.7, ease: "easeInOut" }}
+        style={{ transformOrigin: "40px 54px" }}
+      >
+        <rect x="17" y="42" width="12" height="22" rx="6" fill="url(#pack3d)" />
+        <rect x="19" y="46" width="4" height="10" rx="2" fill="#fda4af" opacity="0.45" />
+      </motion.g>
+
+      {/* 3D Torso Hoodie (rhythmic dance groove) */}
+      <motion.g
+        animate={
+          isWalking
+            ? { y: [0, -3.5, 0, -2.5, 0], rotate: [-3, 3, -3] }
+            : { y: 0, rotate: 0 }
+        }
+        transition={{ repeat: Infinity, duration: 0.7, ease: "easeInOut" }}
+        style={{ transformOrigin: "40px 54px" }}
       >
         <rect x="24" y="40" width="32" height="28" rx="12" fill="url(#shirt3d)" />
         {/* Specular 3D Chest Highlight */}
@@ -150,32 +165,32 @@ export function MascotFace3D({
         </text>
       </motion.g>
 
-      {/* Front Arm */}
+      {/* Front Arm (playful wave / dance groove) */}
       <motion.g
         style={{ transformOrigin: "54px 46px" }}
         animate={
-          mood === "happy" && !isWalking
+          isWalking
+            ? { rotate: [-42, 18, -42] }
+            : mood === "happy"
             ? { rotate: [-15, -55, -15] }
-            : isWalking
-            ? { rotate: [-24, 24, -24] }
             : { rotate: 8 }
         }
-        transition={{ repeat: Infinity, duration: 0.55, ease: "easeInOut" }}
+        transition={{ repeat: Infinity, duration: 0.7, ease: "easeInOut" }}
       >
         <rect x="52" y="45" width="8" height="18" rx="4" fill={isAdmin ? "#f59e0b" : "#3b82f6"} />
         <circle cx="56" cy="64" r="4" fill="url(#skin3d)" />
       </motion.g>
 
-      {/* 3D Head & Expressive Face */}
+      {/* 3D Head & Expressive Face (bopping to the beat) */}
       <motion.g
         animate={
           isWalking
-            ? { y: [0, -3, 0], rotate: [-2, 2, -2] }
+            ? { y: [0, -3.5, 0], rotate: [-6, 6, -6] }
             : mood === "thinking"
             ? { rotate: [0, -6, 0] }
             : { y: [0, -1.5, 0] }
         }
-        transition={{ repeat: Infinity, duration: isWalking ? 0.55 : 1.6 }}
+        transition={{ repeat: Infinity, duration: isWalking ? 0.7 : 1.6, ease: "easeInOut" }}
         style={{ transformOrigin: "40px 26px" }}
       >
         {/* Ears */}
@@ -313,8 +328,6 @@ export function WalkingMascot3D({
   onChangeSide,
 }: WalkingMascot3DProps) {
   const [stepIdx, setStepIdx] = useState(0);
-  const [facingLeft, setFacingLeft] = useState(true);
-  const [isWalking, setIsWalking] = useState(true);
   const [dragDelta, setDragDelta] = useState<{ x: number; y: number } | null>(
     null
   );
@@ -332,24 +345,14 @@ export function WalkingMascot3D({
       setStepIdx((i) => (i + 1) % FUNNY_ROTATION.length);
     }, 3600);
 
-    const patrolTimer = setInterval(() => {
-      setIsWalking(false);
-      setTimeout(() => {
-        setFacingLeft((f) => !f);
-        setIsWalking(true);
-      }, 950);
-    }, 4500);
-
     return () => {
       clearInterval(moodTimer);
-      clearInterval(patrolTimer);
     };
   }, []);
 
   if (isDrawerOpen) return null;
 
   const current = FUNNY_ROTATION[stepIdx];
-  const isVerticalEdge = side === "left" || side === "right";
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if ((e.target as HTMLElement).closest("[data-side-btn]")) return;
@@ -412,16 +415,12 @@ export function WalkingMascot3D({
 
   const containerPosClass =
     side === "top"
-      ? "top-16 right-2 items-start justify-end w-44 h-28"
+      ? "top-16 right-3 items-start justify-end"
       : side === "left"
-      ? "top-1/2 -translate-y-1/2 left-1.5 items-center justify-start w-28 h-44"
+      ? "top-1/2 -translate-y-1/2 left-2 items-center justify-start"
       : side === "right"
-      ? "top-1/2 -translate-y-1/2 right-1.5 items-center justify-end w-28 h-44"
-      : "bottom-20 right-2 items-end justify-end w-44 h-28";
-
-  const patrolAnim = isVerticalEdge
-    ? { x: 0, y: facingLeft ? -28 : 22 }
-    : { x: facingLeft ? -50 : -4, y: 0 };
+      ? "top-1/2 -translate-y-1/2 right-2 items-center justify-end"
+      : "bottom-20 right-3 items-end justify-end";
 
   const cycleNextSide = () => {
     const idx = SIDE_CYCLE.indexOf(side);
@@ -434,12 +433,8 @@ export function WalkingMascot3D({
       className={`pointer-events-none fixed z-[600] flex ${containerPosClass}`}
     >
       <motion.div
-        animate={dragDelta ? { x: dragDelta.x, y: dragDelta.y } : patrolAnim}
-        transition={
-          dragDelta
-            ? { duration: 0 }
-            : { duration: 3.4, ease: "easeInOut" }
-        }
+        animate={dragDelta ? { x: dragDelta.x, y: dragDelta.y } : { x: 0, y: 0 }}
+        transition={{ duration: 0 }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -488,8 +483,8 @@ export function WalkingMascot3D({
         <MascotFace3D
           mood={current.mood}
           size={56}
-          isWalking={isWalking && !dragDelta}
-          facingLeft={facingLeft}
+          isWalking={!dragDelta}
+          facingLeft={side !== "left"}
           isAdmin={isAdmin}
         />
       </motion.div>
