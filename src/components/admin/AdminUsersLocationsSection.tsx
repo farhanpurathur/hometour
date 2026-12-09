@@ -36,6 +36,7 @@ interface ParsedImportRow {
   display_name: string;
   password: string;
   phone?: string;
+  map_link?: string;
 }
 
 export function AdminUsersLocationsSection({
@@ -243,18 +244,26 @@ export function AdminUsersLocationsSection({
         display_name: "Arjun Menon",
         password: "pass1234",
         phone: "9876543210",
+        map_link: "https://maps.google.com/?q=10.8505,76.2711",
       },
       {
         username: "fathima102",
         display_name: "Fathima Noor",
         password: "pass5678",
         phone: "9876500001",
+        map_link: "https://maps.google.com/?q=10.9123,76.3456",
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sample, {
-      header: ["username", "display_name", "password", "phone"],
+      header: ["username", "display_name", "password", "phone", "map_link"],
     });
-    ws["!cols"] = [{ wch: 16 }, { wch: 22 }, { wch: 16 }, { wch: 16 }];
+    ws["!cols"] = [
+      { wch: 16 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 42 },
+    ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Students");
 
@@ -306,13 +315,27 @@ export function AdminUsersLocationsSection({
           ).trim(),
           password: String(r.password || r.Password || "").trim(),
           phone: String(r.phone || r.Phone || "").trim() || undefined,
+          map_link:
+            String(
+              r.map_link ||
+                r.MapLink ||
+                r.map_url ||
+                r.MapUrl ||
+                r["map link"] ||
+                r["Map Link"] ||
+                r.google_maps_link ||
+                r.GoogleMapsLink ||
+                r.location ||
+                r.Location ||
+                ""
+            ).trim() || undefined,
         }))
         .filter((r) => r.username && r.password);
 
       if (parsed.length === 0) {
         setFeedback({
           type: "err",
-          text: "No valid rows found. Use columns: username, display_name, password, phone.",
+          text: "No valid rows found. Use columns: username, display_name, password, phone, map_link.",
         });
         return;
       }
@@ -327,9 +350,31 @@ export function AdminUsersLocationsSection({
     setImporting(true);
     setFeedback(null);
     try {
+      const preparedUsers = await Promise.all(
+        importRows.map(async (row) => {
+          if (!row.map_link) return row;
+          try {
+            const resolved = await resolveLink(row.map_link);
+            return {
+              ...row,
+              approved_map_url: resolved.resolvedUrl,
+              approved_lat: resolved.lat,
+              approved_lng: resolved.lng,
+            };
+          } catch {
+            return {
+              ...row,
+              approved_map_url: row.map_link,
+              approved_lat: null,
+              approved_lng: null,
+            };
+          }
+        })
+      );
+
       const result = await callAdminEdge({
         action: "bulk_import",
-        users: importRows,
+        users: preparedUsers,
       });
       const createdCount = (result.created || []).length;
       const failedList = (result.failed || []) as Array<{
@@ -734,7 +779,7 @@ export function AdminUsersLocationsSection({
                   <p className="text-[11px] text-indigo-800/80">
                     Includes sample rows &amp; columns: <code>username</code>,{" "}
                     <code>display_name</code>, <code>password</code> (6+ chars),{" "}
-                    optional <code>phone</code>
+                    optional <code>phone</code>, optional <code>map_link</code>
                   </p>
                 </div>
               </div>
@@ -784,11 +829,14 @@ export function AdminUsersLocationsSection({
                 </p>
                 <div className="max-h-36 overflow-y-auto space-y-1 text-[11px] text-emerald-900">
                   {importRows.map((r, i) => (
-                    <div key={i} className="flex justify-between">
-                      <span>
+                    <div key={i} className="flex justify-between gap-2">
+                      <span className="truncate">
                         {r.display_name} (@{r.username})
                       </span>
-                      <span className="text-emerald-700">{r.phone || "—"}</span>
+                      <span className="text-emerald-700 shrink-0">
+                        {r.phone || "—"}
+                        {r.map_link ? " • 📍 Pin" : ""}
+                      </span>
                     </div>
                   ))}
                 </div>
