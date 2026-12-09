@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { parseCoordsFromMapInput } from "@/lib/map-utils";
 import type { Car, Profile } from "@/lib/types";
 
 interface AdminUsersSectionProps {
@@ -28,6 +29,7 @@ interface ParsedImportRow {
   display_name: string;
   password: string;
   phone?: string;
+  map_link?: string;
 }
 
 export function AdminUsersSection({
@@ -117,15 +119,26 @@ export function AdminUsersSection({
         display_name: "Arjun Menon",
         password: "pass1234",
         phone: "9876543210",
+        map_link: "https://maps.google.com/?q=10.8505,76.2711",
       },
       {
         username: "fathima102",
         display_name: "Fathima Noor",
         password: "pass5678",
         phone: "9876500001",
+        map_link: "https://maps.google.com/?q=10.9123,76.3456",
       },
     ];
-    const ws = XLSX.utils.json_to_sheet(sample);
+    const ws = XLSX.utils.json_to_sheet(sample, {
+      header: ["username", "display_name", "password", "phone", "map_link"],
+    });
+    ws["!cols"] = [
+      { wch: 16 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 42 },
+    ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Students");
     if (format === "xlsx") {
@@ -154,13 +167,27 @@ export function AdminUsersSection({
           ).trim(),
           password: String(r.password || r.Password || "").trim(),
           phone: String(r.phone || r.Phone || "").trim() || undefined,
+          map_link:
+            String(
+              r.map_link ||
+                r.MapLink ||
+                r.map_url ||
+                r.MapUrl ||
+                r["map link"] ||
+                r["Map Link"] ||
+                r.google_maps_link ||
+                r.GoogleMapsLink ||
+                r.location ||
+                r.Location ||
+                ""
+            ).trim() || undefined,
         }))
         .filter((r) => r.username && r.password);
 
       if (parsed.length === 0) {
         setFeedback({
           type: "err",
-          text: "No valid rows found. Use columns: username, display_name, password, phone.",
+          text: "No valid rows found. Use columns: username, display_name, password, phone, map_link.",
         });
         return;
       }
@@ -175,9 +202,48 @@ export function AdminUsersSection({
     setImporting(true);
     setFeedback(null);
     try {
+      const preparedUsers = await Promise.all(
+        importRows.map(async (row) => {
+          if (!row.map_link) return row;
+          const direct = parseCoordsFromMapInput(row.map_link);
+          if (direct) {
+            return {
+              ...row,
+              approved_map_url: row.map_link,
+              approved_lat: direct.lat,
+              approved_lng: direct.lng,
+            };
+          }
+          try {
+            const res = await fetch("/api/resolve-map-link", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url: row.map_link }),
+            });
+            const data = await res.json();
+            if (res.ok) {
+              return {
+                ...row,
+                approved_map_url: (data.resolvedUrl as string) || row.map_link,
+                approved_lat: (data.lat as number | null) ?? null,
+                approved_lng: (data.lng as number | null) ?? null,
+              };
+            }
+          } catch {
+            // Fall through and store raw URL
+          }
+          return {
+            ...row,
+            approved_map_url: row.map_link,
+            approved_lat: null,
+            approved_lng: null,
+          };
+        })
+      );
+
       const result = await callAdminEdge({
         action: "bulk_import",
-        users: importRows,
+        users: preparedUsers,
       });
       const createdCount = (result.created || []).length;
       const failedList = (result.failed || []) as Array<{
@@ -273,6 +339,7 @@ export function AdminUsersSection({
         </div>
       )}
 
+      {/* Add Single Student */}
       <form
         onSubmit={handleCreateUser}
         className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3"
@@ -329,6 +396,7 @@ export function AdminUsersSection({
         </button>
       </form>
 
+      {/* Bulk Import & Template Download */}
       <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -357,8 +425,9 @@ export function AdminUsersSection({
 
         <p className="text-[11px] text-slate-500">
           Download the template, fill in <code>username</code>,{" "}
-          <code>display_name</code>, <code>password</code>, and optional{" "}
-          <code>phone</code>, then upload below.
+          <code>display_name</code>, <code>password</code>, optional{" "}
+          <code>phone</code>, and optional <code>map_link</code>, then upload
+          below.
         </p>
 
         <input
@@ -384,11 +453,14 @@ export function AdminUsersSection({
             </p>
             <div className="max-h-36 overflow-y-auto space-y-1 text-[11px] text-indigo-900">
               {importRows.map((r, i) => (
-                <div key={i} className="flex justify-between">
-                  <span>
+                <div key={i} className="flex justify-between gap-2">
+                  <span className="truncate">
                     {r.display_name} (@{r.username})
                   </span>
-                  <span className="text-indigo-600">{r.phone || "—"}</span>
+                  <span className="text-indigo-600 shrink-0">
+                    {r.phone || "—"}
+                    {r.map_link ? " • 📍 Pin" : ""}
+                  </span>
                 </div>
               ))}
             </div>
@@ -408,6 +480,7 @@ export function AdminUsersSection({
         )}
       </div>
 
+      {/* Existing Users List */}
       <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-2.5">
         <h3 className="text-sm font-bold text-slate-900">
           Batch Directory ({profiles.length})
@@ -471,6 +544,7 @@ export function AdminUsersSection({
         </div>
       </div>
 
+      {/* Edit User / Reset Password Modal */}
       {editingUser && (
         <div
           className="fixed inset-0 z-[950] bg-slate-950/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
