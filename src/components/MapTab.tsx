@@ -3,19 +3,33 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowDownLeft,
+  ArrowDownRight,
+  ArrowUp,
   ArrowUpDown,
+  ArrowUpLeft,
+  ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   Compass,
+  Copy,
+  CornerUpLeft,
   CornerUpRight,
   ExternalLink,
+  Eye,
+  Flag,
+  Gauge,
   Loader2,
   LocateFixed,
   MapPin,
   Maximize2,
   Minimize2,
   Navigation,
+  RotateCw,
   Route,
+  Undo2,
 } from "lucide-react";
 import type {
   Car,
@@ -26,13 +40,17 @@ import type {
   TripSettings,
 } from "@/lib/types";
 import {
+  buildGoogleMapsMultiStopUrl,
   buildGoogleMapsRouteUrl,
+  buildGoogleMapsStreetViewUrl,
   buildGoogleMapsViewUrl,
   estimateArrivalClock,
   formatDistance,
   formatDurationMinutes,
+  formatHeadingCardinal,
   haversineKm,
 } from "@/lib/map-utils";
+import type { PersistentMyGpsState } from "@/lib/use-persistent-gps";
 import type { StopWithDetails } from "@/components/TourMap";
 
 const TourMap = dynamic(() => import("@/components/TourMap"), {
@@ -53,15 +71,21 @@ interface MapTabProps {
   settings: TripSettings;
   initialFocusedCarId?: string | null;
   initialTargetStopId?: string | null;
+  personalGps?: PersistentMyGpsState;
 }
 
 interface DirectionStep {
   instruction: string;
+  roadName: string;
+  maneuverType: string;
+  modifier: string;
   distanceMeters: number;
   durationSeconds: number;
+  location: [number, number] | null; // [lat, lng]
 }
 
-interface ActiveRouteResult {
+interface RouteOption {
+  summary: string;
   coords: [number, number][];
   distanceKm: number;
   durationMin: number;
@@ -69,10 +93,28 @@ interface ActiveRouteResult {
   isFallback: boolean;
 }
 
-function formatOsrmInstruction(step: {
+interface OsrmApiStep {
   name?: string;
-  maneuver?: { type?: string; modifier?: string };
-}): string {
+  distance?: number;
+  duration?: number;
+  maneuver?: {
+    type?: string;
+    modifier?: string;
+    location?: [number, number]; // [lng, lat]
+  };
+}
+
+interface OsrmApiRoute {
+  distance: number;
+  duration: number;
+  geometry: { coordinates: [number, number][] };
+  legs?: Array<{
+    summary?: string;
+    steps?: OsrmApiStep[];
+  }>;
+}
+
+function formatOsrmInstruction(step: OsrmApiStep): string {
   const type = step.maneuver?.type || "continue";
   const mod = step.maneuver?.modifier
     ? ` ${step.maneuver.modifier.replace(/_/g, " ")}`
@@ -92,6 +134,48 @@ function formatOsrmInstruction(step: {
   return `Continue${mod}${road}`;
 }
 
+function StepManeuverIcon({
+  maneuverType,
+  modifier,
+}: {
+  maneuverType: string;
+  modifier: string;
+}) {
+  if (maneuverType === "depart") {
+    return <Navigation className="h-3.5 w-3.5 text-emerald-600" />;
+  }
+  if (maneuverType === "arrive") {
+    return <Flag className="h-3.5 w-3.5 text-rose-600" />;
+  }
+  if (maneuverType === "roundabout" || maneuverType === "rotary") {
+    return <RotateCw className="h-3.5 w-3.5 text-indigo-600" />;
+  }
+  if (modifier.includes("uturn")) {
+    return <Undo2 className="h-3.5 w-3.5 text-amber-600" />;
+  }
+  if (modifier.includes("sharp left")) {
+    return <ArrowDownLeft className="h-3.5 w-3.5 text-blue-600" />;
+  }
+  if (modifier.includes("sharp right")) {
+    return <ArrowDownRight className="h-3.5 w-3.5 text-blue-600" />;
+  }
+  if (modifier.includes("slight left") || modifier === "left") {
+    return maneuverType === "fork" ? (
+      <ArrowUpLeft className="h-3.5 w-3.5 text-blue-600" />
+    ) : (
+      <CornerUpLeft className="h-3.5 w-3.5 text-blue-600" />
+    );
+  }
+  if (modifier.includes("slight right") || modifier === "right") {
+    return maneuverType === "fork" ? (
+      <ArrowUpRight className="h-3.5 w-3.5 text-blue-600" />
+    ) : (
+      <CornerUpRight className="h-3.5 w-3.5 text-blue-600" />
+    );
+  }
+  return <ArrowUp className="h-3.5 w-3.5 text-slate-600" />;
+}
+
 export function MapTab({
   profiles,
   stops,
@@ -101,6 +185,7 @@ export function MapTab({
   settings,
   initialFocusedCarId = null,
   initialTargetStopId = null,
+  personalGps,
 }: MapTabProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [mapExpanded, setMapExpanded] = useState(false);
@@ -112,15 +197,32 @@ export function MapTab({
   const [userDestStopId, setUserDestStopId] = useState<string | null>(null);
   const destStopId = userDestStopId ?? initialTargetStopId;
 
-  const [myGps, setMyGps] = useState<{ lat: number; lng: number } | null>(null);
-  const [locatingMe, setLocatingMe] = useState(false);
-  const [gpsError, setGpsError] = useState<string | null>(null);
+  // Fallback local GPS state if parent didn't pass personalGps
+  const [localMyGps, setLocalMyGps] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [localLocatingMe, setLocalLocatingMe] = useState(false);
+  const [localGpsError, setLocalGpsError] = useState<string | null>(null);
+
+  const myGps = personalGps ? personalGps.myGps : localMyGps;
+  const myGpsActive = personalGps ? personalGps.myGpsActive : Boolean(localMyGps);
+  const locatingMe = personalGps ? personalGps.locatingMe : localLocatingMe;
+  const gpsError = personalGps ? personalGps.gpsError : localGpsError;
 
   const [routeState, setRouteState] = useState<{
     key: string;
-    result: ActiveRouteResult;
+    routes: RouteOption[];
   } | null>(null);
-  const [showSteps, setShowSteps] = useState(false);
+  const [selectedRouteIdx, setSelectedRouteIdx] = useState(0);
+  const [showSteps, setShowSteps] = useState(true);
+  const [showItinerary, setShowItinerary] = useState(true);
+  const [focusedStepPoint, setFocusedStepPoint] = useState<{
+    lat: number;
+    lng: number;
+    label: string;
+  } | null>(null);
+  const [copiedStopId, setCopiedStopId] = useState<string | null>(null);
 
   const profilesById = useMemo(
     () => Object.fromEntries(profiles.map((p) => [p.id, p])),
@@ -215,6 +317,12 @@ export function MapTab({
     return originKey;
   }, [originKey, myGps, carsWithCoords, mappableStops, effectiveDestStop?.id]);
 
+  const selectedOriginCarLoc = useMemo(() => {
+    if (!effectiveOriginKey.startsWith("car:")) return null;
+    const cid = effectiveOriginKey.slice(4);
+    return carLocations[cid] || null;
+  }, [effectiveOriginKey, carLocations]);
+
   const resolvedOrigin = useMemo(() => {
     if (effectiveOriginKey === "my_gps") {
       return myGps
@@ -262,54 +370,67 @@ export function MapTab({
     };
   }, [effectiveDestStop, getStopLabel]);
 
-  const locateMe = useCallback(() => {
-    setGpsError(null);
-    if (!("geolocation" in navigator)) {
-      setGpsError("GPS is not supported on this browser.");
+  const locateMe = useCallback(async () => {
+    if (personalGps) {
+      await personalGps.enableMyGps();
+      setOriginKey("my_gps");
       return;
     }
-    setLocatingMe(true);
+
+    setLocalGpsError(null);
+    if (!("geolocation" in navigator)) {
+      setLocalGpsError("GPS is not supported on this browser.");
+      return;
+    }
+    setLocalLocatingMe(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setMyGps({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setLocalMyGps({ lat: pos.coords.latitude, lng: pos.coords.longitude });
         setOriginKey("my_gps");
-        setLocatingMe(false);
+        setLocalLocatingMe(false);
       },
       () => {
-        // Fallback to coarse geolocation
         navigator.geolocation.getCurrentPosition(
           (pos) => {
-            setMyGps({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+            setLocalMyGps({
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+            });
             setOriginKey("my_gps");
-            setLocatingMe(false);
+            setLocalLocatingMe(false);
           },
           (err) => {
-            setGpsError(
+            setLocalGpsError(
               err.code === 1
                 ? "Location access blocked. Enable GPS in browser settings."
                 : "Unable to get your current location."
             );
-            setLocatingMe(false);
+            setLocalLocatingMe(false);
           },
           { enableHighAccuracy: false, timeout: 10000 }
         );
       },
       { enableHighAccuracy: true, timeout: 7000 }
     );
-  }, []);
+  }, [personalGps]);
 
   const routeKey =
     resolvedOrigin && resolvedDest
       ? `${resolvedOrigin.lat.toFixed(5)},${resolvedOrigin.lng.toFixed(5)}->${resolvedDest.lat.toFixed(5)},${resolvedDest.lng.toFixed(5)}`
       : null;
 
-  const routeResult =
-    routeKey && routeState?.key === routeKey ? routeState.result : null;
+  const availableRoutes = useMemo(() => {
+    if (!routeKey || routeState?.key !== routeKey) return [];
+    return routeState.routes;
+  }, [routeKey, routeState]);
+
+  const activeRoute =
+    availableRoutes[selectedRouteIdx] ?? availableRoutes[0] ?? null;
   const loadingRoute = Boolean(
     routeKey && routeState?.key !== routeKey
   );
 
-  // Fetch live turn-by-turn OSRM driving directions whenever origin or destination changes
+  // Fetch live OSRM driving directions + alternative routes whenever origin or destination changes
   useEffect(() => {
     if (!resolvedOrigin || !resolvedDest || !routeKey) {
       return;
@@ -324,62 +445,78 @@ export function MapTab({
         Math.abs(resolvedOrigin.lng - resolvedDest.lng) < 0.0001
       ) {
         if (!cancelled) {
+          setSelectedRouteIdx(0);
+          setFocusedStepPoint(null);
           setRouteState({
             key: routeKey,
-            result: {
-              coords: [
-                [resolvedOrigin.lat, resolvedOrigin.lng],
-                [resolvedDest.lat, resolvedDest.lng],
-              ],
-              distanceKm: 0,
-              durationMin: 0,
-              steps: [
-                {
-                  instruction: "You are already at this location",
-                  distanceMeters: 0,
-                  durationSeconds: 0,
-                },
-              ],
-              isFallback: false,
-            },
+            routes: [
+              {
+                summary: "At destination",
+                coords: [
+                  [resolvedOrigin.lat, resolvedOrigin.lng],
+                  [resolvedDest.lat, resolvedDest.lng],
+                ],
+                distanceKm: 0,
+                durationMin: 0,
+                steps: [
+                  {
+                    instruction: "You are already at this location",
+                    roadName: "",
+                    maneuverType: "arrive",
+                    modifier: "",
+                    distanceMeters: 0,
+                    durationSeconds: 0,
+                    location: [resolvedDest.lat, resolvedDest.lng],
+                  },
+                ],
+                isFallback: false,
+              },
+            ],
           });
         }
         return;
       }
 
       try {
-        const url = `https://router.project-osrm.org/route/v1/driving/${resolvedOrigin.lng},${resolvedOrigin.lat};${resolvedDest.lng},${resolvedDest.lat}?overview=full&geometries=geojson&steps=true`;
+        const url = `https://router.project-osrm.org/route/v1/driving/${resolvedOrigin.lng},${resolvedOrigin.lat};${resolvedDest.lng},${resolvedDest.lat}?overview=full&geometries=geojson&steps=true&alternatives=true`;
         const res = await fetch(url);
         if (!res.ok) throw new Error("OSRM directions unavailable");
         const data = await res.json();
-        const route = data?.routes?.[0];
-        if (!route || cancelled) return;
+        const rawRoutes: OsrmApiRoute[] = data?.routes || [];
+        if (rawRoutes.length === 0 || cancelled) return;
 
-        const coords: [number, number][] = route.geometry.coordinates.map(
-          ([lng, lat]: [number, number]) => [lat, lng]
-        );
-        const legSteps: DirectionStep[] = (route.legs?.[0]?.steps || []).map(
-          (st: {
-            name?: string;
-            distance: number;
-            duration: number;
-            maneuver?: { type?: string; modifier?: string };
-          }) => ({
+        const mappedRoutes: RouteOption[] = rawRoutes.map((route, idx) => {
+          const coords: [number, number][] = route.geometry.coordinates.map(
+            ([lng, lat]) => [lat, lng]
+          );
+          const leg = route.legs?.[0];
+          const legSteps: DirectionStep[] = (leg?.steps || []).map((st) => ({
             instruction: formatOsrmInstruction(st),
+            roadName: st.name || "",
+            maneuverType: st.maneuver?.type || "continue",
+            modifier: st.maneuver?.modifier || "",
             distanceMeters: st.distance || 0,
             durationSeconds: st.duration || 0,
-          })
-        );
+            location: st.maneuver?.location
+              ? [st.maneuver.location[1], st.maneuver.location[0]]
+              : null,
+          }));
 
-        setRouteState({
-          key: routeKey,
-          result: {
+          return {
+            summary: leg?.summary?.trim() || `Route ${idx + 1}`,
             coords,
             distanceKm: route.distance / 1000,
             durationMin: route.duration / 60,
             steps: legSteps,
             isFallback: false,
-          },
+          };
+        });
+
+        setSelectedRouteIdx(0);
+        setFocusedStepPoint(null);
+        setRouteState({
+          key: routeKey,
+          routes: mappedRoutes,
         });
       } catch {
         if (cancelled) return;
@@ -390,24 +527,33 @@ export function MapTab({
           resolvedDest.lng
         );
         const mins = Math.max(1, (km / 35) * 60);
+        setSelectedRouteIdx(0);
+        setFocusedStepPoint(null);
         setRouteState({
           key: routeKey,
-          result: {
-            coords: [
-              [resolvedOrigin.lat, resolvedOrigin.lng],
-              [resolvedDest.lat, resolvedDest.lng],
-            ],
-            distanceKm: km,
-            durationMin: mins,
-            steps: [
-              {
-                instruction: `Drive towards ${resolvedDest.label}`,
-                distanceMeters: km * 1000,
-                durationSeconds: mins * 60,
-              },
-            ],
-            isFallback: true,
-          },
+          routes: [
+            {
+              summary: "Direct route estimate",
+              coords: [
+                [resolvedOrigin.lat, resolvedOrigin.lng],
+                [resolvedDest.lat, resolvedDest.lng],
+              ],
+              distanceKm: km,
+              durationMin: mins,
+              steps: [
+                {
+                  instruction: `Drive towards ${resolvedDest.label}`,
+                  roadName: "",
+                  maneuverType: "depart",
+                  modifier: "",
+                  distanceMeters: km * 1000,
+                  durationSeconds: mins * 60,
+                  location: [resolvedOrigin.lat, resolvedOrigin.lng],
+                },
+              ],
+              isFallback: true,
+            },
+          ],
         });
       }
     }
@@ -417,6 +563,72 @@ export function MapTab({
       cancelled = true;
     };
   }, [resolvedOrigin, resolvedDest, routeKey]);
+
+  // Multi-stop full tour journey calculation (just like Google Maps multi-stop summary)
+  const journeyLegs = useMemo(() => {
+    const legs: Array<{
+      stop: StopWithDetails;
+      idx: number;
+      legKm: number;
+      legDriveMins: number;
+      cumulativeKm: number;
+      arrivalOffsetMins: number;
+    }> = [];
+    let runningKm = 0;
+    let runningDriveMins = 0;
+    let runningStayMins = 0;
+
+    for (let idx = 0; idx < mappableStops.length; idx++) {
+      const stop = mappableStops[idx];
+      let legKm = 0;
+      if (idx === 0 && resolvedOrigin) {
+        legKm = haversineKm(
+          resolvedOrigin.lat,
+          resolvedOrigin.lng,
+          stop.lat!,
+          stop.lng!
+        );
+      } else if (idx > 0) {
+        const prev = mappableStops[idx - 1];
+        legKm = haversineKm(prev.lat!, prev.lng!, stop.lat!, stop.lng!);
+      }
+      const legDriveMins = legKm > 0.05 ? Math.max(1, (legKm / 35) * 60) : 0;
+      runningKm += legKm;
+      runningDriveMins += legDriveMins;
+      const arrivalOffsetMins = runningDriveMins + runningStayMins;
+      runningStayMins += stop.duration_minutes || 45;
+
+      legs.push({
+        stop,
+        idx,
+        legKm,
+        legDriveMins,
+        cumulativeKm: runningKm,
+        arrivalOffsetMins,
+      });
+    }
+    return legs;
+  }, [mappableStops, resolvedOrigin]);
+
+  const journeyTotals = useMemo(() => {
+    if (journeyLegs.length === 0) return null;
+    const last = journeyLegs[journeyLegs.length - 1];
+    const totalVisitMins = mappableStops.reduce(
+      (sum, s) => sum + (s.duration_minutes || 45),
+      0
+    );
+    const totalDriveMins = journeyLegs.reduce(
+      (sum, l) => sum + l.legDriveMins,
+      0
+    );
+    return {
+      totalKm: last.cumulativeKm,
+      totalDriveMins,
+      totalVisitMins,
+      totalDurationMins: totalDriveMins + totalVisitMins,
+      stopCount: mappableStops.length,
+    };
+  }, [journeyLegs, mappableStops]);
 
   const googleDirUrl = resolvedDest
     ? buildGoogleMapsRouteUrl(
@@ -431,35 +643,67 @@ export function MapTab({
     ? buildGoogleMapsViewUrl(resolvedDest.lat, resolvedDest.lng)
     : null;
 
+  const googleStreetViewUrl = resolvedDest
+    ? buildGoogleMapsStreetViewUrl(resolvedDest.lat, resolvedDest.lng)
+    : null;
+
+  const googleMultiStopUrl = useMemo(() => {
+    const pts = mappableStops.map((s) => ({ lat: s.lat!, lng: s.lng! }));
+    return buildGoogleMapsMultiStopUrl(pts, resolvedOrigin);
+  }, [mappableStops, resolvedOrigin]);
+
+  function copyCoords(id: string, lat: number, lng: number) {
+    navigator.clipboard?.writeText(`${lat.toFixed(6)}, ${lng.toFixed(6)}`).catch(() => null);
+    setCopiedStopId(id);
+    setTimeout(() => setCopiedStopId(null), 1800);
+  }
+
   return (
     <div className="space-y-3.5 pb-6">
-      {/* Header Banner */}
+      {/* Header Banner with Persistent My GPS Toggle */}
       <div className="rounded-3xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 px-4 py-3 text-white shadow-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <Compass className="h-4 w-4 text-emerald-100 shrink-0" />
               <h2 className="text-sm font-extrabold tracking-tight truncate">
-                Real Map &amp; Directions
+                Real Map &amp; Journey Navigator
               </h2>
             </div>
             <p className="text-[11px] text-emerald-100 truncate mt-0.5">
-              Live convoy cars, OpenStreetMap pins &amp; turn-by-turn routes
+              Live GPS, alternate routes, turn-by-turn steps &amp; Street View
             </p>
           </div>
-          <button
-            type="button"
-            onClick={locateMe}
-            disabled={locatingMe}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white text-emerald-800 px-3 py-1.5 text-[11px] font-bold shadow-sm active:scale-95 disabled:opacity-60"
-          >
-            {locatingMe ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <LocateFixed className="h-3.5 w-3.5" />
-            )}
-            My GPS
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (myGpsActive && personalGps) {
+                  personalGps.disableMyGps();
+                } else {
+                  void locateMe();
+                }
+              }}
+              disabled={locatingMe}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-bold shadow-sm active:scale-95 disabled:opacity-60 ${
+                myGpsActive
+                  ? "bg-slate-950 text-emerald-300 border border-emerald-400/50"
+                  : "bg-white text-emerald-800"
+              }`}
+              title={
+                myGpsActive
+                  ? "Persistent My GPS is ON across all tabs (tap to turn off)"
+                  : "Enable My GPS continuously"
+              }
+            >
+              {locatingMe ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LocateFixed className="h-3.5 w-3.5" />
+              )}
+              {myGpsActive ? "GPS Active" : "My GPS"}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -570,7 +814,8 @@ export function MapTab({
           focusedCarId={focusedCarId}
           directionsOrigin={resolvedOrigin}
           directionsDest={resolvedDest}
-          directionsCoords={routeResult?.coords ?? null}
+          directionsCoords={activeRoute?.coords ?? null}
+          focusedStepPoint={focusedStepPoint}
           myLocation={myGps}
           onSelectStop={(id) => setUserDestStopId(id)}
         />
@@ -591,29 +836,41 @@ export function MapTab({
         </button>
       </div>
 
-      {/* Turn-by-Turn Directions Panel */}
+      {/* Google Maps-Style Route & Turn-by-Turn Journey Card */}
       <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-sm space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Route className="h-4 w-4 text-emerald-600" />
             <h3 className="text-sm font-bold text-slate-900">
-              Directions &amp; Navigation
+              Google Maps Route &amp; Journey Info
             </h3>
           </div>
-          {effectiveOriginKey.startsWith("stop:") && effectiveDestStop && (
-            <button
-              type="button"
-              onClick={() => {
-                const oldOriginStop = effectiveOriginKey.slice(5);
-                setOriginKey(`stop:${effectiveDestStop.id}`);
-                setUserDestStopId(oldOriginStop);
-              }}
-              className="inline-flex items-center gap-1 rounded-full bg-slate-100 hover:bg-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
-              title="Swap start and destination"
-            >
-              <ArrowUpDown className="h-3 w-3" /> Swap
-            </button>
-          )}
+          <div className="flex items-center gap-1.5">
+            {googleMultiStopUrl && (
+              <a
+                href={googleMultiStopUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100"
+              >
+                <ExternalLink className="h-3 w-3" /> Full Multi-Stop Route
+              </a>
+            )}
+            {effectiveOriginKey.startsWith("stop:") && effectiveDestStop && (
+              <button
+                type="button"
+                onClick={() => {
+                  const oldOriginStop = effectiveOriginKey.slice(5);
+                  setOriginKey(`stop:${effectiveDestStop.id}`);
+                  setUserDestStopId(oldOriginStop);
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-slate-100 hover:bg-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                title="Swap start and destination"
+              >
+                <ArrowUpDown className="h-3 w-3" /> Swap
+              </button>
+            )}
+          </div>
         </div>
 
         {gpsError && (
@@ -635,14 +892,14 @@ export function MapTab({
                   const val = e.target.value;
                   setOriginKey(val);
                   if (val === "my_gps" && !myGps) {
-                    locateMe();
+                    void locateMe();
                   }
                 }}
                 className="flex-1 min-w-0 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800"
               >
                 <option value="my_gps">
                   {myGps
-                    ? "📍 My Current GPS"
+                    ? "📍 My Live GPS"
                     : "📍 My Current GPS (Tap Locate)"}
                 </option>
                 {carsWithCoords.map((c) => (
@@ -660,7 +917,7 @@ export function MapTab({
               </select>
               <button
                 type="button"
-                onClick={locateMe}
+                onClick={() => void locateMe()}
                 disabled={locatingMe}
                 title="Use my current GPS location"
                 className="shrink-0 rounded-2xl border border-emerald-200 bg-emerald-50 px-2.5 text-emerald-700 hover:bg-emerald-100"
@@ -696,27 +953,90 @@ export function MapTab({
           </div>
         </div>
 
-        {/* Route Summary + Google Maps Launch */}
+        {/* Route Alternatives Tabs (if OSRM returned >1 route) */}
+        {availableRoutes.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+            {availableRoutes.map((rt, idx) => (
+              <button
+                key={`${rt.summary}-${idx}`}
+                type="button"
+                onClick={() => {
+                  setSelectedRouteIdx(idx);
+                  setFocusedStepPoint(null);
+                }}
+                className={`shrink-0 rounded-2xl border px-3 py-1.5 text-left transition ${
+                  idx === selectedRouteIdx
+                    ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <p className="text-[11px] font-bold leading-tight">
+                  {idx === 0 ? "Fastest" : `Alt ${idx}`} • via {rt.summary}
+                </p>
+                <p
+                  className={`text-[10px] ${
+                    idx === selectedRouteIdx
+                      ? "text-emerald-100"
+                      : "text-slate-500"
+                  }`}
+                >
+                  {formatDistance(rt.distanceKm)} •{" "}
+                  {formatDurationMinutes(rt.durationMin)}
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Active Route Details + Google Maps Deep Links */}
         {loadingRoute ? (
           <div className="flex items-center gap-2 rounded-2xl bg-slate-50 px-3.5 py-3 text-xs text-slate-600">
             <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
-            Calculating driving directions...
+            Calculating road routes, steps &amp; journey details...
           </div>
-        ) : routeResult && resolvedDest ? (
-          <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-extrabold text-slate-900">
-                  {formatDistance(routeResult.distanceKm)} •{" "}
-                  {formatDurationMinutes(routeResult.durationMin)} drive
-                </p>
+        ) : activeRoute && resolvedDest ? (
+          <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-base font-black text-slate-900">
+                    {formatDurationMinutes(activeRoute.durationMin)}
+                  </span>
+                  <span className="text-xs font-bold text-slate-600">
+                    ({formatDistance(activeRoute.distanceKm)})
+                  </span>
+                  {activeRoute.durationMin > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 border border-emerald-200">
+                      <Gauge className="h-3 w-3 text-emerald-600" />
+                      {Math.round(
+                        activeRoute.distanceKm / (activeRoute.durationMin / 60)
+                      )}{" "}
+                      km/h avg
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] font-semibold text-emerald-800">
-                  Arriving ~{estimateArrivalClock(routeResult.durationMin)} at{" "}
-                  {resolvedDest.label}
+                  ETA ~{estimateArrivalClock(activeRoute.durationMin)} • via{" "}
+                  {activeRoute.summary}
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  Destination Pin: {resolvedDest.lat.toFixed(5)},{" "}
+                  {resolvedDest.lng.toFixed(5)}
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {googleStreetViewUrl && (
+                  <a
+                    href={googleStreetViewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl bg-white border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    title="Open Street View in Google Maps"
+                  >
+                    <Eye className="h-3 w-3 text-amber-600" /> Street View
+                  </a>
+                )}
                 {googleViewUrl && (
                   <a
                     href={googleViewUrl}
@@ -740,7 +1060,43 @@ export function MapTab({
               </div>
             </div>
 
-            {routeResult.steps.length > 0 && (
+            {/* Live Convoy Telemetry if tracking a Car */}
+            {selectedOriginCarLoc && (
+              <div className="grid grid-cols-3 gap-2 rounded-xl bg-white/90 border border-emerald-100 p-2 text-[10px]">
+                <div>
+                  <span className="text-slate-400 block">Live Speed</span>
+                  <span className="font-bold text-slate-900">
+                    {selectedOriginCarLoc.speed
+                      ? `${Math.round(selectedOriginCarLoc.speed * 3.6)} km/h`
+                      : "0 km/h"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Heading / Acc</span>
+                  <span className="font-bold text-slate-900">
+                    {formatHeadingCardinal(selectedOriginCarLoc.heading) ||
+                      "—"}{" "}
+                    • ±
+                    {selectedOriginCarLoc.accuracy
+                      ? Math.round(selectedOriginCarLoc.accuracy)
+                      : 0}
+                    m
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Last Ping</span>
+                  <span className="font-bold text-slate-900">
+                    {new Date(selectedOriginCarLoc.updated_at).toLocaleTimeString(
+                      [],
+                      { hour: "2-digit", minute: "2-digit", second: "2-digit" }
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Turn-by-Turn Steps with Maneuver Icons (Tap any step to zoom on Map) */}
+            {activeRoute.steps.length > 0 && (
               <div>
                 <button
                   type="button"
@@ -750,8 +1106,8 @@ export function MapTab({
                   <CornerUpRight className="h-3.5 w-3.5" />
                   {showSteps
                     ? "Hide turn-by-turn steps"
-                    : `Show ${routeResult.steps.length} turn-by-turn step${
-                        routeResult.steps.length === 1 ? "" : "s"
+                    : `Show ${activeRoute.steps.length} turn-by-turn step${
+                        activeRoute.steps.length === 1 ? "" : "s"
                       }`}
                   {showSteps ? (
                     <ChevronUp className="h-3 w-3" />
@@ -761,23 +1117,47 @@ export function MapTab({
                 </button>
 
                 {showSteps && (
-                  <ol className="mt-2 max-h-48 overflow-y-auto space-y-1.5 rounded-xl bg-white p-2.5 border border-emerald-100">
-                    {routeResult.steps.map((step, i) => (
-                      <li
-                        key={i}
-                        className="flex items-start justify-between gap-2 text-[11px] text-slate-700 border-b last:border-b-0 border-slate-100 pb-1.5 last:pb-0"
-                      >
-                        <span>
-                          <span className="font-bold text-slate-900 mr-1">
-                            {i + 1}.
+                  <ol className="mt-2 max-h-60 overflow-y-auto space-y-1.5 rounded-xl bg-white p-2.5 border border-emerald-100">
+                    {activeRoute.steps.map((step, i) => (
+                      <li key={i}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (step.location) {
+                              setFocusedStepPoint({
+                                lat: step.location[0],
+                                lng: step.location[1],
+                                label: `${i + 1}. ${step.instruction}`,
+                              });
+                            }
+                          }}
+                          className="w-full flex items-start justify-between gap-2 text-left text-[11px] text-slate-700 hover:bg-emerald-50/70 rounded-lg px-1.5 py-1.5 border-b last:border-b-0 border-slate-100 transition"
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100">
+                              <StepManeuverIcon
+                                maneuverType={step.maneuverType}
+                                modifier={step.modifier}
+                              />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 leading-snug">
+                                {i + 1}. {step.instruction}
+                              </p>
+                              {step.durationSeconds > 0 && (
+                                <p className="text-[10px] text-slate-400">
+                                  ~{Math.max(1, Math.round(step.durationSeconds / 60))}{" "}
+                                  min drive
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[10px] font-bold text-slate-600 mt-0.5">
+                            {step.distanceMeters >= 1000
+                              ? `${(step.distanceMeters / 1000).toFixed(1)} km`
+                              : `${Math.round(step.distanceMeters)} m`}
                           </span>
-                          {step.instruction}
-                        </span>
-                        <span className="shrink-0 text-[10px] font-semibold text-slate-500">
-                          {step.distanceMeters >= 1000
-                            ? `${(step.distanceMeters / 1000).toFixed(1)} km`
-                            : `${Math.round(step.distanceMeters)} m`}
-                        </span>
+                        </button>
                       </li>
                     ))}
                   </ol>
@@ -808,6 +1188,190 @@ export function MapTab({
           </div>
         )}
       </div>
+
+      {/* Full Journey Overview & Stop-by-Stop Breakdown */}
+      {journeyTotals && (
+        <div className="rounded-3xl bg-white border border-slate-200 p-4 shadow-sm space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowItinerary((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Full Tour Journey Details ({journeyTotals.stopCount} stops)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                {formatDistance(journeyTotals.totalKm)} road trip •{" "}
+                {formatDurationMinutes(journeyTotals.totalDriveMins)} driving •{" "}
+                {formatDurationMinutes(journeyTotals.totalVisitMins)} house
+                stays
+              </p>
+            </div>
+            {showItinerary ? (
+              <ChevronUp className="h-4 w-4 text-slate-500 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
+            )}
+          </button>
+
+          {showItinerary && (
+            <div className="space-y-2.5 pt-1">
+              {journeyLegs.map(
+                ({
+                  stop,
+                  idx,
+                  legKm,
+                  legDriveMins,
+                  cumulativeKm,
+                  arrivalOffsetMins,
+                }) => {
+                  const isDest = effectiveDestStop?.id === stop.id;
+                  const hostNames =
+                    stop.hosts.map((h) => h.display_name).join(" & ") ||
+                    stop.title ||
+                    `House #${idx + 1}`;
+                  const stopStreetUrl = buildGoogleMapsStreetViewUrl(
+                    stop.lat!,
+                    stop.lng!
+                  );
+                  const stopMapsUrl = buildGoogleMapsDirUrlFallback(
+                    stop.lat!,
+                    stop.lng!
+                  );
+
+                  return (
+                    <div
+                      key={stop.id}
+                      className={`rounded-2xl border p-3 transition ${
+                        isDest
+                          ? "border-emerald-400 bg-emerald-50/40"
+                          : "border-slate-200 bg-slate-50/60"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span
+                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-black text-white ${
+                              stop.status === "current"
+                                ? "bg-emerald-600"
+                                : stop.status === "completed"
+                                ? "bg-slate-500"
+                                : isDest
+                                ? "bg-blue-600"
+                                : "bg-slate-900"
+                            }`}
+                          >
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-xs font-bold text-slate-900 truncate">
+                                {hostNames}
+                              </p>
+                              <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800">
+                                Day {stop.day_number}
+                              </span>
+                              <span className="rounded-full bg-white border border-slate-200 px-1.5 py-0.5 text-[9px] font-semibold capitalize text-slate-600">
+                                {stop.status}
+                              </span>
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600">
+                              <span>
+                                Leg: <strong>{formatDistance(legKm)}</strong> (
+                                {formatDurationMinutes(legDriveMins)})
+                              </span>
+                              <span>•</span>
+                              <span>
+                                Total: {formatDistance(cumulativeKm)}
+                              </span>
+                              <span>•</span>
+                              <span className="font-semibold text-emerald-700">
+                                ETA ~{estimateArrivalClock(arrivalOffsetMins)}
+                              </span>
+                            </div>
+
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                              {stop.planned_time_label && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <Clock className="h-2.5 w-2.5" />
+                                  {stop.planned_time_label}
+                                </span>
+                              )}
+                              <span>• Stay: {stop.duration_minutes}m</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyCoords(stop.id, stop.lat!, stop.lng!)
+                                }
+                                className="inline-flex items-center gap-0.5 text-slate-500 hover:text-slate-900"
+                                title="Copy coordinates"
+                              >
+                                {copiedStopId === stop.id ? (
+                                  <>
+                                    <Check className="h-2.5 w-2.5 text-emerald-600" />
+                                    <span className="text-emerald-700 font-semibold">
+                                      Copied
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-2.5 w-2.5" />
+                                    {stop.lat!.toFixed(4)}, {stop.lng!.toFixed(4)}
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setUserDestStopId(stop.id)}
+                            className={`rounded-xl px-2.5 py-1 text-[10px] font-bold transition ${
+                              isDest
+                                ? "bg-emerald-600 text-white"
+                                : "bg-slate-950 text-white hover:bg-slate-800"
+                            }`}
+                          >
+                            {isDest ? "Selected" : "Route Here"}
+                          </button>
+                          <div className="flex items-center gap-1 justify-end">
+                            <a
+                              href={stopStreetUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rounded-lg bg-white border border-slate-200 p-1 text-amber-600 hover:bg-amber-50"
+                              title="Street View"
+                            >
+                              <Eye className="h-3 w-3" />
+                            </a>
+                            <a
+                              href={stopMapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rounded-lg bg-white border border-slate-200 p-1 text-blue-600 hover:bg-blue-50"
+                              title="Open in Google Maps"
+                            >
+                              <Navigation className="h-3 w-3" />
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
+}
+
+function buildGoogleMapsDirUrlFallback(lat: number, lng: number): string {
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
 }
