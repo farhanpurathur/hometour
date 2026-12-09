@@ -1,13 +1,21 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, Send, ShieldCheck, X } from "lucide-react";
 import type { UserRole } from "@/lib/types";
 import {
   MascotFace3D,
   WalkingMascot3D,
+  type AiDockSide,
   type MascotMood,
 } from "@/components/WalkingMascot3D";
+
+const SIDE_OPTIONS: Array<{ key: AiDockSide; label: string }> = [
+  { key: "left", label: "⬅ Left" },
+  { key: "top", label: "⬆ Top" },
+  { key: "bottom", label: "⬇ Bottom" },
+  { key: "right", label: "➡ Right" },
+];
 
 interface AiMessage {
   role: "user" | "assistant";
@@ -39,6 +47,7 @@ export function AiAssistantDrawer({
 }: AiAssistantDrawerProps) {
   const isAdmin = role === "admin";
   const [open, setOpen] = useState(false);
+  const [dockSide, setDockSide] = useState<AiDockSide>("bottom");
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [headerMood, setHeaderMood] = useState<MascotMood>("cool");
@@ -52,6 +61,31 @@ export function AiAssistantDrawer({
   ]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const saved =
+        typeof window !== "undefined"
+          ? (localStorage.getItem("hometour_ai_dock_side") as AiDockSide | null)
+          : null;
+      if (
+        saved === "bottom" ||
+        saved === "right" ||
+        saved === "left" ||
+        saved === "top"
+      ) {
+        setDockSide(saved);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  function updateDockSide(next: AiDockSide) {
+    setDockSide(next);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("hometour_ai_dock_side", next);
+    }
+  }
 
   async function askAi(promptText: string) {
     const clean = promptText.trim();
@@ -118,67 +152,112 @@ export function AiAssistantDrawer({
 
   const quickPrompts = isAdmin ? ADMIN_QUICK_PROMPTS : USER_QUICK_PROMPTS;
 
+  const overlayPosClass =
+    dockSide === "top"
+      ? "items-start justify-center sm:p-4"
+      : dockSide === "left"
+      ? "items-stretch sm:items-center justify-start sm:p-4"
+      : dockSide === "right"
+      ? "items-stretch sm:items-center justify-end sm:p-4"
+      : "items-end sm:items-center justify-center sm:p-4";
+
+  const drawerShapeClass =
+    dockSide === "top"
+      ? "w-full max-w-md h-[80dvh] sm:h-[640px] rounded-b-3xl sm:rounded-3xl"
+      : dockSide === "left"
+      ? "w-[92vw] max-w-md h-dvh sm:h-[640px] rounded-r-3xl sm:rounded-3xl"
+      : dockSide === "right"
+      ? "w-[92vw] max-w-md h-dvh sm:h-[640px] rounded-l-3xl sm:rounded-3xl"
+      : "w-full max-w-md h-[80dvh] sm:h-[640px] rounded-t-3xl sm:rounded-3xl";
+
   return (
     <>
-      {/* 3D Walking Man Mascot Trigger */}
+      {/* 3D Walking Man Mascot Trigger (Movable to any side) */}
       <WalkingMascot3D
         onOpen={() => setOpen(true)}
         isAdmin={isAdmin}
         isDrawerOpen={open}
+        side={dockSide}
+        onChangeSide={updateDockSide}
       />
 
       {open && (
         <div
-          className="fixed inset-0 z-[900] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          className={`fixed inset-0 z-[900] bg-slate-950/55 backdrop-blur-xs flex ${overlayPosClass}`}
           onClick={() => setOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md h-[80dvh] sm:h-[640px] rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl flex flex-col overflow-hidden pb-safe"
+            className={`${drawerShapeClass} bg-white shadow-2xl flex flex-col overflow-hidden pb-safe`}
           >
             <div
-              className={`flex items-center justify-between px-4 py-3 text-white shrink-0 ${
+              className={`px-4 py-3 text-white shrink-0 space-y-2 ${
                 isAdmin
                   ? "bg-gradient-to-r from-slate-950 via-amber-950 to-slate-900"
                   : "bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900"
               }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="shrink-0 flex items-center justify-center rounded-2xl bg-white/10 p-1 border border-white/15">
-                  <MascotFace3D
-                    mood={loading ? "thinking" : headerMood}
-                    size={32}
-                    isWalking={false}
-                    isAdmin={isAdmin}
-                  />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="text-sm font-bold truncate">
-                      {isAdmin ? "Admin AI Copilot" : "Tour Buddy AI"}
-                    </h3>
-                    {isAdmin && (
-                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/20 px-2 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-400/30">
-                        <ShieldCheck className="h-2.5 w-2.5" />
-                        Full Admin
-                      </span>
-                    )}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="shrink-0 flex items-center justify-center rounded-2xl bg-white/10 p-1 border border-white/15">
+                    <MascotFace3D
+                      mood={loading ? "thinking" : headerMood}
+                      size={32}
+                      isWalking={false}
+                      isAdmin={isAdmin}
+                    />
                   </div>
-                  <p className="text-[10px] text-slate-300 truncate">
-                    {isAdmin
-                      ? "Works across all Admin & User features"
-                      : "Trip schedule, menus & live car info"}
-                  </p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-sm font-bold truncate">
+                        {isAdmin ? "Admin AI Copilot" : "Tour Buddy AI"}
+                      </h3>
+                      {isAdmin && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/20 px-2 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-400/30">
+                          <ShieldCheck className="h-2.5 w-2.5" />
+                          Full Admin
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-300 truncate">
+                      {isAdmin
+                        ? "Works across all Admin & User features"
+                        : "Trip schedule, menus & live car info"}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded-full p-1.5 hover:bg-white/10"
+                  aria-label="Close AI Assistant"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Side Switcher Bar */}
+              <div className="flex items-center justify-between gap-1 rounded-2xl bg-white/10 p-1">
+                <span className="px-2 text-[10px] font-semibold text-slate-200 shrink-0">
+                  Position:
+                </span>
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {SIDE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => updateDockSide(opt.key)}
+                      className={`rounded-xl px-2 py-0.5 text-[10px] font-bold transition ${
+                        dockSide === opt.key
+                          ? "bg-white text-slate-950 shadow-2xs"
+                          : "text-slate-200 hover:bg-white/15"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded-full p-1.5 hover:bg-white/10"
-                aria-label="Close AI Assistant"
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
 
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar px-3 py-2 bg-slate-50 border-b border-slate-100 shrink-0">
