@@ -28,11 +28,13 @@ export async function getFixWithFallback(): Promise<GeolocationPosition> {
 export interface PersistentCarGpsState {
   tracking: boolean;
   pinningOnce: boolean;
+  removingPin: boolean;
   statusText: string | null;
   error: string | null;
   startTracking: () => Promise<void>;
   stopTracking: () => Promise<void>;
   pinCurrentSpotOnce: () => Promise<void>;
+  removePinnedLocation: () => Promise<void>;
 }
 
 export interface PersistentMyGpsState {
@@ -58,6 +60,7 @@ export function usePersistentGps({
   // Car Head persistent GPS state
   const [carTracking, setCarTracking] = useState(false);
   const [pinningOnce, setPinningOnce] = useState(false);
+  const [removingPin, setRemovingPin] = useState(false);
   const [carStatusText, setCarStatusText] = useState<string | null>(null);
   const [carError, setCarError] = useState<string | null>(null);
 
@@ -302,6 +305,52 @@ export function usePersistentGps({
     }
   }, [myHeadCar, pushCarLocation]);
 
+  const removePinnedLocation = useCallback(async () => {
+    if (!myHeadCar) return;
+    setCarError(null);
+    setRemovingPin(true);
+    try {
+      carTrackingRef.current = false;
+      clearCarWatchers();
+      if (carStorageKey && typeof window !== "undefined") {
+        localStorage.removeItem(carStorageKey);
+      }
+      setCarTracking(false);
+
+      const supabase = createClient();
+      const nowIso = new Date().toISOString();
+      const { data, error: clearErr } = await supabase
+        .from("car_locations")
+        .upsert(
+          {
+            car_id: myHeadCar.id,
+            lat: null,
+            lng: null,
+            heading: null,
+            speed: null,
+            accuracy: null,
+            is_tracking: false,
+            updated_by: userId,
+            updated_at: nowIso,
+          },
+          { onConflict: "car_id" }
+        )
+        .select("*")
+        .single();
+
+      if (clearErr) {
+        setCarError(clearErr.message);
+        return;
+      }
+      if (data && onCarLocationUpdated) {
+        onCarLocationUpdated(data as CarLocation);
+      }
+      setCarStatusText("Pinned location removed");
+    } finally {
+      setRemovingPin(false);
+    }
+  }, [myHeadCar, clearCarWatchers, carStorageKey, userId, onCarLocationUpdated]);
+
   // Personal GPS persistent watch
   const stopMyGps = useCallback(() => {
     if (myWatchIdRef.current !== null && "geolocation" in navigator) {
@@ -447,11 +496,13 @@ export function usePersistentGps({
     carGps: {
       tracking: carTracking,
       pinningOnce,
+      removingPin,
       statusText: carStatusText,
       error: carError,
       startTracking: startCarTracking,
       stopTracking: stopCarTracking,
       pinCurrentSpotOnce,
+      removePinnedLocation,
     } satisfies PersistentCarGpsState,
     personalGps: {
       myGps,

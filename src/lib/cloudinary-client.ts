@@ -137,6 +137,29 @@ export async function uploadToCloudinary(
   };
 }
 
+export async function uploadAudioResilient(
+  file: File,
+  folder: UploadFolder
+): Promise<{ url: string; publicId: string; resourceType: string }> {
+  try {
+    return await uploadToCloudinary(file, folder, "auto");
+  } catch {
+    return await uploadToCloudinary(file, folder, "raw");
+  }
+}
+
+export function inferCloudinaryResourceTypeFromUrl(
+  url: string | null | undefined,
+  fallback: MediaKind = "image"
+): "image" | "video" | "raw" {
+  if (url) {
+    if (url.includes("/raw/upload/")) return "raw";
+    if (url.includes("/video/upload/")) return "video";
+    if (url.includes("/image/upload/")) return "image";
+  }
+  return toCloudinaryResourceType(fallback);
+}
+
 export async function deleteFromCloudinary(
   publicId: string,
   resourceType: "image" | "video" | "raw" | "audio" = "image"
