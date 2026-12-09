@@ -30,11 +30,17 @@ import {
   compressImageToLimit,
   deleteFromCloudinary,
   detectMediaKind,
+  getCloudinaryVideoPosterUrl,
   inferCloudinaryResourceTypeFromUrl,
+  optimizeCloudinaryImageUrl,
   toCloudinaryResourceType,
-  uploadAudioResilient,
   uploadToCloudinary,
 } from "@/lib/cloudinary-client";
+import {
+  deleteAudioFromSupabase,
+  isSupabaseAudioUrl,
+  uploadAudioToSupabase,
+} from "@/lib/supabase-audio";
 import {
   EMOJI_CATEGORIES,
   TOUR_STICKERS,
@@ -50,12 +56,39 @@ import type { ChatMessage, ChatReaction, Profile } from "@/lib/types";
 const QUICK_EMOJIS = ["👍", "❤️", "😂", "🔥", "🎉", "🚗"];
 const MAX_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB limit
 
+function isPureShortEmojiMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 16) return false;
+  const withoutEmoji = trimmed
+    .replace(/\p{Extended_Pictographic}|\uFE0F|\u200D|\s/gu, "")
+    .trim();
+  return withoutEmoji.length === 0;
+}
+
+async function imageUrlToFile(src: string, fallbackName: string): Promise<File | null> {
+  try {
+    const res = await fetch(src);
+    const blob = await res.blob();
+    if (!blob.type.startsWith("image/") && blob.size === 0) return null;
+    const ext = (blob.type.split("/")[1] || "png").split(";")[0];
+    return new File([blob], `${fallbackName}.${ext}`, {
+      type: blob.type || "image/png",
+    });
+  } catch {
+    return null;
+  }
+}
+
 interface ChatTabProps {
   currentUser: Profile;
   profiles: Profile[];
   messages: ChatMessage[];
   reactions: ChatReaction[];
   onRefresh: () => void;
+  onMessageUpsert?: (msg: ChatMessage) => void;
+  onPrependOlderMessages?: (msgs: ChatMessage[]) => void;
+  onReactionUpsert?: (reaction: ChatReaction) => void;
+  onReactionRemove?: (reactionId: string) => void;
 }
 
 function formatTimer(secs: number): string {
@@ -70,9 +103,15 @@ export function ChatTab({
   messages,
   reactions,
   onRefresh,
+  onMessageUpsert,
+  onPrependOlderMessages,
+  onReactionUpsert,
+  onReactionRemove,
 }: ChatTabProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMoreOlder, setHasMoreOlder] = useState(messages.length >= 80);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [activeMsgMenu, setActiveMsgMenu] = useState<string | null>(null);
@@ -113,6 +152,7 @@ export function ChatTab({
   const [error, setError] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
   const fileImageRef = useRef<HTMLInputElement | null>(null);
   const fileVideoRef = useRef<HTMLInputElement | null>(null);
   const fileAudioRef = useRef<HTMLInputElement | null>(null);
@@ -132,6 +172,15 @@ export function ChatTab({
     () => Object.fromEntries(messages.map((m) => [m.id, m])),
     [messages]
   );
+
+  const reactionsByMessageId = useMemo(() => {
+    const grouped: Record<string, ChatReaction[]> = {};
+    for (const r of reactions) {
+      if (!grouped[r.message_id]) grouped[r.message_id] = [];
+      grouped[r.message_id].push(r);
+    }
+    return grouped;
+  }, [reactions]);
 
   const pinnedMessages = useMemo(
     () => messages.filter((m) => m.is_pinned && !m.is_deleted),
@@ -255,11 +304,42 @@ export function ChatTab({
     });
   }
 
+  function setComposerValue(val: string) {
+    setText(val);
+    if (composerRef.current && composerRef.current.innerText !== val) {
+      composerRef.current.innerText = val;
+    }
+  }
+
   function handleTextChange(val: string) {
     setText(val);
     broadcastTyping(val.trim().length > 0);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => broadcastTyping(false), 2500);
+  }
+
+  async function loadOlderMessages() {
+    if (loadingOlder || messages.length === 0) return;
+    setLoadingOlder(true);
+    try {
+      const oldest = messages.reduce((min, m) =>
+        m.created_at < min.created_at ? m : min
+      );
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("chat_messages")
+        .select("*")
+        .lt("created_at", oldest.created_at)
+        .order("created_at", { ascending: false })
+        .limit(80);
+      if (data) {
+        if (data.length < 80) setHasMoreOlder(false);
+        const chronological = data.slice().reverse() as ChatMessage[];
+        onPrependOlderMessages?.(chronological);
+      }
+    } finally {
+      setLoadingOlder(false);
+    }
   }
 
   function handlePickFile(
@@ -320,9 +400,19 @@ export function ChatTab({
         typeof MediaRecorder.isTypeSupported === "function"
           ? mimeOptions.find((m) => MediaRecorder.isTypeSupported(m))
           : undefined;
-      const recorder = supportedMime
-        ? new MediaRecorder(stream, { mimeType: supportedMime })
-        : new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = supportedMime
+          ? new MediaRecorder(stream, {
+              mimeType: supportedMime,
+              audioBitsPerSecond: 32000,
+            })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+      } catch {
+        recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime })
+          : new MediaRecorder(stream);
+      }
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -436,27 +526,39 @@ export function ChatTab({
       const voiceFile = new File([blob], `voice-${Date.now()}.${ext}`, {
         type: cleanMime,
       });
-      const uploaded = await uploadAudioResilient(voiceFile, "chat");
+      const uploaded = await uploadAudioToSupabase(
+        voiceFile,
+        "chat",
+        currentUser.id
+      );
       const supabase = createClient();
 
-      const { error: insErr } = await supabase.from("chat_messages").insert({
-        sender_id: currentUser.id,
-        body: null,
-        media_type: "audio",
-        media_url: uploaded.url,
-        media_public_id: uploaded.publicId,
-        media_name: `Voice Note (${formatTimer(secs)})`,
-        reply_to_id: replyTo?.id || null,
-      });
+      const { data: insertedMsg, error: insErr } = await supabase
+        .from("chat_messages")
+        .insert({
+          sender_id: currentUser.id,
+          body: null,
+          media_type: "audio",
+          media_url: uploaded.url,
+          media_public_id: uploaded.storagePath,
+          media_name: `Voice Note (${formatTimer(secs)})`,
+          reply_to_id: replyTo?.id || null,
+        })
+        .select("*")
+        .single();
       if (insErr) throw insErr;
 
       setReplyTo(null);
-      onRefresh();
+      if (insertedMsg && onMessageUpsert) {
+        onMessageUpsert(insertedMsg as ChatMessage);
+      } else {
+        onRefresh();
+      }
       setTimeout(() => {
         if (listRef.current) {
           listRef.current.scrollTop = listRef.current.scrollHeight;
         }
-      }, 100);
+      }, 60);
     } catch (err) {
       setIsRecording(false);
       setRecordingSecs(0);
@@ -474,18 +576,72 @@ export function ChatTab({
     setPickerTab(null);
     try {
       const supabase = createClient();
-      const { error: insErr } = await supabase.from("chat_messages").insert({
-        sender_id: currentUser.id,
-        body: sticker.id,
-        media_type: "sticker",
-        media_url: null,
-        media_public_id: null,
-        media_name: sticker.label,
-        reply_to_id: replyTo?.id || null,
-      });
+      const { data: insertedMsg, error: insErr } = await supabase
+        .from("chat_messages")
+        .insert({
+          sender_id: currentUser.id,
+          body: sticker.id,
+          media_type: "sticker",
+          media_url: null,
+          media_public_id: null,
+          media_name: sticker.label,
+          reply_to_id: replyTo?.id || null,
+        })
+        .select("*")
+        .single();
       if (insErr) throw insErr;
       setReplyTo(null);
-      onRefresh();
+      if (insertedMsg && onMessageUpsert) {
+        onMessageUpsert(insertedMsg as ChatMessage);
+      } else {
+        onRefresh();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send sticker");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function sendStickerFile(file: File) {
+    setError(null);
+    setSending(true);
+    setPickerTab(null);
+    try {
+      const keepOriginalFormat =
+        file.type === "image/gif" ||
+        file.type === "image/webp" ||
+        (file.type === "image/png" && file.size <= 1.2 * 1024 * 1024);
+      const prepared = keepOriginalFormat
+        ? file
+        : await compressImageToLimit(file, 700 * 1024, 512);
+      const uploaded = await uploadToCloudinary(prepared, "chat", "image");
+      const supabase = createClient();
+      const { data: insertedMsg, error: insErr } = await supabase
+        .from("chat_messages")
+        .insert({
+          sender_id: currentUser.id,
+          body: "custom",
+          media_type: "sticker",
+          media_url: uploaded.url,
+          media_public_id: uploaded.publicId,
+          media_name: file.name || "Keyboard Sticker",
+          reply_to_id: replyTo?.id || null,
+        })
+        .select("*")
+        .single();
+      if (insErr) throw insErr;
+      setReplyTo(null);
+      if (insertedMsg && onMessageUpsert) {
+        onMessageUpsert(insertedMsg as ChatMessage);
+      } else {
+        onRefresh();
+      }
+      setTimeout(() => {
+        if (listRef.current) {
+          listRef.current.scrollTop = listRef.current.scrollHeight;
+        }
+      }, 60);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send sticker");
     } finally {
@@ -499,40 +655,36 @@ export function ChatTab({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-
-    setError(null);
-    setSending(true);
-    setPickerTab(null);
-    try {
-      const compressed = await compressImageToLimit(file, 700 * 1024, 512);
-      const uploaded = await uploadToCloudinary(compressed, "chat", "image");
-      const supabase = createClient();
-      const { error: insErr } = await supabase.from("chat_messages").insert({
-        sender_id: currentUser.id,
-        body: "custom",
-        media_type: "sticker",
-        media_url: uploaded.url,
-        media_public_id: uploaded.publicId,
-        media_name: file.name,
-        reply_to_id: replyTo?.id || null,
-      });
-      if (insErr) throw insErr;
-      setReplyTo(null);
-      onRefresh();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to send custom sticker"
-      );
-    } finally {
-      setSending(false);
-    }
+    await sendStickerFile(file);
   }
 
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
+  function extractImageFileFromTransfer(
+    transfer: DataTransfer | null | undefined
+  ): File | null {
+    if (!transfer) return null;
+    if (transfer.files && transfer.files.length > 0) {
+      const img = Array.from(transfer.files).find((f) =>
+        f.type.startsWith("image/")
+      );
+      if (img) return img;
+    }
+    if (transfer.items && transfer.items.length > 0) {
+      for (const item of Array.from(transfer.items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const f = item.getAsFile();
+          if (f) return f;
+        }
+      }
+    }
+    return null;
+  }
 
-    const trimmed = text.trim();
+  async function submitCurrentMessage() {
+    setError(null);
+    const currentText = composerRef.current
+      ? composerRef.current.innerText
+      : text;
+    const trimmed = currentText.trim();
     if (!trimmed && !mediaFile) return;
 
     setSending(true);
@@ -544,17 +696,23 @@ export function ChatTab({
       const supabase = createClient();
 
       if (editingMsg) {
-        const { error: upErr } = await supabase
+        const { data: updatedMsg, error: upErr } = await supabase
           .from("chat_messages")
           .update({
             body: trimmed,
             edited_at: new Date().toISOString(),
           })
-          .eq("id", editingMsg.id);
+          .eq("id", editingMsg.id)
+          .select("*")
+          .single();
         if (upErr) throw upErr;
         setEditingMsg(null);
-        setText("");
-        onRefresh();
+        setComposerValue("");
+        if (updatedMsg && onMessageUpsert) {
+          onMessageUpsert(updatedMsg as ChatMessage);
+        } else {
+          onRefresh();
+        }
         return;
       }
 
@@ -564,45 +722,64 @@ export function ChatTab({
       let mediaName: string | null = null;
 
       if (mediaFile && mediaKind) {
-        let uploadFile = mediaFile;
-        if (mediaKind === "image") {
-          uploadFile = await compressImageToLimit(mediaFile, 2 * 1024 * 1024);
+        if (mediaKind === "audio") {
+          const uploadedAudio = await uploadAudioToSupabase(
+            mediaFile,
+            "chat",
+            currentUser.id
+          );
+          mediaUrl = uploadedAudio.url;
+          mediaPublicId = uploadedAudio.storagePath;
+        } else {
+          let uploadFile = mediaFile;
+          if (mediaKind === "image") {
+            uploadFile = await compressImageToLimit(
+              mediaFile,
+              900 * 1024,
+              1280
+            );
+          }
+          const uploadedCloud = await uploadToCloudinary(
+            uploadFile,
+            "chat",
+            toCloudinaryResourceType(mediaKind)
+          );
+          mediaUrl = uploadedCloud.url;
+          mediaPublicId = uploadedCloud.publicId;
         }
-        const uploaded =
-          mediaKind === "audio"
-            ? await uploadAudioResilient(uploadFile, "chat")
-            : await uploadToCloudinary(
-                uploadFile,
-                "chat",
-                toCloudinaryResourceType(mediaKind)
-              );
-        mediaUrl = uploaded.url;
-        mediaPublicId = uploaded.publicId;
         finalMediaType = mediaKind;
         mediaName = mediaFile.name;
       }
 
-      const { error: insErr } = await supabase.from("chat_messages").insert({
-        sender_id: currentUser.id,
-        body: trimmed || null,
-        media_type: finalMediaType,
-        media_url: mediaUrl,
-        media_public_id: mediaPublicId,
-        media_name: mediaName,
-        reply_to_id: replyTo?.id || null,
-      });
+      const { data: insertedMsg, error: insErr } = await supabase
+        .from("chat_messages")
+        .insert({
+          sender_id: currentUser.id,
+          body: trimmed || null,
+          media_type: finalMediaType,
+          media_url: mediaUrl,
+          media_public_id: mediaPublicId,
+          media_name: mediaName,
+          reply_to_id: replyTo?.id || null,
+        })
+        .select("*")
+        .single();
 
       if (insErr) throw insErr;
 
-      setText("");
+      setComposerValue("");
       setReplyTo(null);
       clearMedia();
-      onRefresh();
+      if (insertedMsg && onMessageUpsert) {
+        onMessageUpsert(insertedMsg as ChatMessage);
+      } else {
+        onRefresh();
+      }
       setTimeout(() => {
         if (listRef.current) {
           listRef.current.scrollTop = listRef.current.scrollHeight;
         }
-      }, 100);
+      }, 60);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send message");
     } finally {
@@ -610,49 +787,71 @@ export function ChatTab({
     }
   }
 
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    await submitCurrentMessage();
+  }
+
   async function toggleReaction(messageId: string, emoji: string) {
     const supabase = createClient();
-    const existing = reactions.find(
-      (r) =>
-        r.message_id === messageId &&
-        r.user_id === currentUser.id &&
-        r.emoji === emoji
+    const existing = (reactionsByMessageId[messageId] || []).find(
+      (r) => r.user_id === currentUser.id && r.emoji === emoji
     );
 
+    setActiveMsgMenu(null);
     if (existing) {
+      onReactionRemove?.(existing.id);
       await supabase.from("chat_reactions").delete().eq("id", existing.id);
     } else {
-      await supabase.from("chat_reactions").insert({
-        message_id: messageId,
-        user_id: currentUser.id,
-        emoji,
-      });
+      const { data: inserted } = await supabase
+        .from("chat_reactions")
+        .insert({
+          message_id: messageId,
+          user_id: currentUser.id,
+          emoji,
+        })
+        .select("*")
+        .single();
+      if (inserted && onReactionUpsert) {
+        onReactionUpsert(inserted as ChatReaction);
+      } else if (!onReactionUpsert) {
+        onRefresh();
+      }
     }
-    setActiveMsgMenu(null);
-    onRefresh();
   }
 
   async function togglePin(msg: ChatMessage) {
     if (currentUser.role !== "admin") return;
     const supabase = createClient();
-    await supabase
+    setActiveMsgMenu(null);
+    const { data: updated } = await supabase
       .from("chat_messages")
       .update({ is_pinned: !msg.is_pinned })
-      .eq("id", msg.id);
-    setActiveMsgMenu(null);
-    onRefresh();
+      .eq("id", msg.id)
+      .select("*")
+      .single();
+    if (updated && onMessageUpsert) {
+      onMessageUpsert(updated as ChatMessage);
+    } else {
+      onRefresh();
+    }
   }
 
   async function deleteMessage(msg: ChatMessage) {
     const supabase = createClient();
+    setActiveMsgMenu(null);
     if (msg.media_public_id && msg.media_type) {
-      const mapped = inferCloudinaryResourceTypeFromUrl(
-        msg.media_url,
-        msg.media_type === "sticker" ? "image" : msg.media_type
-      );
-      await deleteFromCloudinary(msg.media_public_id, mapped);
+      if (isSupabaseAudioUrl(msg.media_url)) {
+        await deleteAudioFromSupabase(msg.media_public_id || msg.media_url);
+      } else {
+        const mapped = inferCloudinaryResourceTypeFromUrl(
+          msg.media_url,
+          msg.media_type === "sticker" ? "image" : msg.media_type
+        );
+        await deleteFromCloudinary(msg.media_public_id, mapped);
+      }
     }
-    await supabase
+    const { data: updated } = await supabase
       .from("chat_messages")
       .update({
         is_deleted: true,
@@ -663,9 +862,14 @@ export function ChatTab({
         media_name: null,
         is_pinned: false,
       })
-      .eq("id", msg.id);
-    setActiveMsgMenu(null);
-    onRefresh();
+      .eq("id", msg.id)
+      .select("*")
+      .single();
+    if (updated && onMessageUpsert) {
+      onMessageUpsert(updated as ChatMessage);
+    } else {
+      onRefresh();
+    }
   }
 
   function handleScroll() {
@@ -806,6 +1010,18 @@ export function ChatTab({
         onScroll={handleScroll}
         className="relative flex-1 overflow-y-auto px-3 py-3 space-y-2"
       >
+        {hasMoreOlder && !searchQuery.trim() && messages.length >= 80 && (
+          <div className="flex justify-center pb-1">
+            <button
+              type="button"
+              onClick={loadOlderMessages}
+              disabled={loadingOlder}
+              className="rounded-full bg-white/90 px-3.5 py-1 text-[11px] font-semibold text-slate-700 border border-slate-200 shadow-2xs hover:bg-white disabled:opacity-50"
+            >
+              {loadingOlder ? "Loading older..." : "Load older messages"}
+            </button>
+          </div>
+        )}
         {visibleMessages.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <div className="rounded-2xl bg-white/90 px-4 py-3 text-center text-xs text-slate-600 shadow-xs">
@@ -832,9 +1048,7 @@ export function ChatTab({
             const replied = msg.reply_to_id
               ? messagesById[msg.reply_to_id]
               : undefined;
-            const msgReactions = reactions.filter(
-              (r) => r.message_id === msg.id
-            );
+            const msgReactions = reactionsByMessageId[msg.id] || [];
 
             const groupedReactions = msgReactions.reduce<
               Record<string, { count: number; mine: boolean }>
@@ -870,8 +1084,13 @@ export function ChatTab({
                     <div className="shrink-0 mb-1">
                       {sender?.avatar_url ? (
                         <img
-                          src={sender.avatar_url}
+                          src={optimizeCloudinaryImageUrl(
+                            sender.avatar_url,
+                            96
+                          )}
                           alt={sender.display_name}
+                          loading="lazy"
+                          decoding="async"
                           className="h-7 w-7 rounded-full object-cover border border-white shadow-2xs"
                         />
                       ) : (
@@ -960,8 +1179,13 @@ export function ChatTab({
 
                           {msg.media_type === "sticker" && msg.media_url && (
                             <img
-                              src={msg.media_url}
+                              src={optimizeCloudinaryImageUrl(
+                                msg.media_url,
+                                380
+                              )}
                               alt={msg.media_name || "Custom sticker"}
+                              loading="lazy"
+                              decoding="async"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setLightboxUrl(msg.media_url);
@@ -972,8 +1196,13 @@ export function ChatTab({
 
                           {msg.media_url && msg.media_type === "image" && (
                             <img
-                              src={msg.media_url}
+                              src={optimizeCloudinaryImageUrl(
+                                msg.media_url,
+                                720
+                              )}
                               alt="Chat photo"
+                              loading="lazy"
+                              decoding="async"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setLightboxUrl(msg.media_url);
@@ -985,9 +1214,13 @@ export function ChatTab({
                           {msg.media_url && msg.media_type === "video" && (
                             <video
                               src={msg.media_url}
+                              poster={getCloudinaryVideoPosterUrl(
+                                msg.media_url,
+                                640
+                              )}
                               controls
                               playsInline
-                              preload="metadata"
+                              preload="none"
                               onClick={(e) => e.stopPropagation()}
                               className="mb-1.5 max-h-60 w-full rounded-xl bg-black"
                             />
@@ -1007,7 +1240,11 @@ export function ChatTab({
                               <audio
                                 src={msg.media_url}
                                 controls
-                                preload="metadata"
+                                preload={
+                                  idx >= visibleMessages.length - 3
+                                    ? "auto"
+                                    : "metadata"
+                                }
                                 className="h-8 w-full"
                               />
                             </div>
@@ -1033,7 +1270,13 @@ export function ChatTab({
                           )}
 
                           {msg.body && !isStickerMsg && (
-                            <p className="text-[13px] leading-snug whitespace-pre-wrap break-words">
+                            <p
+                              className={`leading-snug whitespace-pre-wrap break-words ${
+                                isPureShortEmojiMessage(msg.body)
+                                  ? "text-3xl py-0.5"
+                                  : "text-[13px]"
+                              }`}
+                            >
                               {msg.body}
                             </p>
                           )}
@@ -1126,9 +1369,10 @@ export function ChatTab({
                               type="button"
                               onClick={() => {
                                 setEditingMsg(msg);
-                                setText(msg.body || "");
+                                setComposerValue(msg.body || "");
                                 setReplyTo(null);
                                 setActiveMsgMenu(null);
+                                composerRef.current?.focus();
                               }}
                               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-slate-700 hover:bg-slate-100"
                             >
@@ -1247,7 +1491,7 @@ export function ChatTab({
                   <button
                     key={em}
                     type="button"
-                    onClick={() => setText((prev) => prev + em)}
+                    onClick={() => setComposerValue(text + em)}
                     className="h-9 rounded-xl hover:bg-slate-100 active:scale-90 text-xl flex items-center justify-center transition"
                   >
                     {em}
@@ -1370,7 +1614,7 @@ export function ChatTab({
                 type="button"
                 onClick={() => {
                   setEditingMsg(null);
-                  setText("");
+                  setComposerValue("");
                 }}
                 className="text-amber-700"
               >
@@ -1405,7 +1649,9 @@ export function ChatTab({
                     {mediaFile?.name}
                   </p>
                   <p className="text-[10px] text-slate-500">
-                    Ready to upload to Cloudinary ({mediaKind})
+                    Ready to upload to{" "}
+                    {mediaKind === "audio" ? "Supabase" : "Cloudinary"} (
+                    {mediaKind})
                   </p>
                 </div>
               </div>
@@ -1546,13 +1792,96 @@ export function ChatTab({
             <Paperclip className="h-5 w-5" />
           </button>
 
-          <input
-            type="text"
-            value={text}
-            onChange={(e) => handleTextChange(e.target.value)}
-            placeholder="Message batch group..."
-            className="flex-1 min-w-0 rounded-full bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 border border-slate-200 focus:outline-none focus:border-emerald-500"
-          />
+          <div className="relative flex-1 min-w-0">
+            {!text && (
+              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs sm:text-sm text-slate-400 truncate max-w-[calc(100%-1.5rem)]">
+                Message, emoji or keyboard sticker...
+              </span>
+            )}
+            <div
+              ref={composerRef}
+              contentEditable={!sending}
+              suppressContentEditableWarning
+              role="textbox"
+              aria-multiline="true"
+              aria-label="Message batch group (supports emojis and keyboard stickers)"
+              onBeforeInput={(e) => {
+                const nativeEv = e.nativeEvent as InputEvent & {
+                  dataTransfer?: DataTransfer | null;
+                };
+                const stickerFile = extractImageFileFromTransfer(
+                  nativeEv?.dataTransfer
+                );
+                if (stickerFile) {
+                  e.preventDefault();
+                  void sendStickerFile(stickerFile);
+                }
+              }}
+              onPaste={(e) => {
+                const stickerFile = extractImageFileFromTransfer(
+                  e.clipboardData
+                );
+                if (stickerFile) {
+                  e.preventDefault();
+                  void sendStickerFile(stickerFile);
+                  return;
+                }
+                const html = e.clipboardData?.getData("text/html") || "";
+                const imgMatch = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+                if (imgMatch?.[1]) {
+                  e.preventDefault();
+                  void imageUrlToFile(
+                    imgMatch[1],
+                    `keyboard-sticker-${Date.now()}`
+                  ).then((f) => {
+                    if (f) void sendStickerFile(f);
+                  });
+                  return;
+                }
+                const plain = e.clipboardData?.getData("text/plain");
+                if (plain) {
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  const sel = window.getSelection();
+                  if (sel && sel.rangeCount > 0) {
+                    const range = sel.getRangeAt(0);
+                    range.deleteContents();
+                    const node = document.createTextNode(plain);
+                    range.insertNode(node);
+                    range.setStartAfter(node);
+                    range.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                  } else {
+                    el.innerText += plain;
+                  }
+                  handleTextChange(el.innerText.replace(/^\n$/, ""));
+                }
+              }}
+              onInput={(e) => {
+                const el = e.currentTarget;
+                const embeddedImg = el.querySelector("img");
+                if (embeddedImg?.src) {
+                  const src = embeddedImg.src;
+                  embeddedImg.remove();
+                  void imageUrlToFile(
+                    src,
+                    `keyboard-sticker-${Date.now()}`
+                  ).then((f) => {
+                    if (f) void sendStickerFile(f);
+                  });
+                }
+                handleTextChange(el.innerText.replace(/^\n$/, ""));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void submitCurrentMessage();
+                }
+              }}
+              className="w-full min-h-[38px] max-h-24 overflow-y-auto rounded-3xl bg-white px-3.5 py-2 text-sm text-slate-900 border border-slate-200 focus:outline-none focus:border-emerald-500 whitespace-pre-wrap break-words"
+            />
+          </div>
 
           {!text.trim() && !mediaFile && !editingMsg ? (
             <button
