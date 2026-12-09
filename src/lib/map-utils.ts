@@ -102,6 +102,41 @@ export function buildGoogleMapsViewUrl(lat: number, lng: number): string {
   return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
 }
 
+export function buildGoogleMapsStreetViewUrl(lat: number, lng: number): string {
+  return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}`;
+}
+
+export function buildGoogleMapsMultiStopUrl(
+  stops: Array<{ lat: number; lng: number }>,
+  origin?: { lat: number; lng: number } | null
+): string | null {
+  if (stops.length === 0) return null;
+  const last = stops[stops.length - 1];
+  const waypoints = stops.slice(0, -1).slice(0, 9);
+  const params = new URLSearchParams({
+    api: "1",
+    destination: `${last.lat},${last.lng}`,
+    travelmode: "driving",
+  });
+  if (origin && isValidCoords(origin.lat, origin.lng)) {
+    params.set("origin", `${origin.lat},${origin.lng}`);
+  }
+  if (waypoints.length > 0) {
+    params.set(
+      "waypoints",
+      waypoints.map((w) => `${w.lat},${w.lng}`).join("|")
+    );
+  }
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
+export function formatHeadingCardinal(deg?: number | null): string | null {
+  if (deg == null || !Number.isFinite(deg)) return null;
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return `${dirs[idx]} (${Math.round(deg)}°)`;
+}
+
 export function haversineKm(
   lat1: number,
   lng1: number,
