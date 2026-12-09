@@ -18,7 +18,9 @@ import {
   compressImageToLimit,
   deleteFromCloudinary,
   detectMediaKind,
+  inferCloudinaryResourceTypeFromUrl,
   toCloudinaryResourceType,
+  uploadAudioResilient,
   uploadToCloudinary,
 } from "@/lib/cloudinary-client";
 import type { PhotoItem, Profile, StopHost } from "@/lib/types";
@@ -117,11 +119,10 @@ export function UploadTab({
             ? await compressImageToLimit(file, 2 * 1024 * 1024)
             : file;
 
-        const uploaded = await uploadToCloudinary(
-          prepared,
-          "photos",
-          resourceType
-        );
+        const uploaded =
+          kind === "audio"
+            ? await uploadAudioResilient(prepared, "photos")
+            : await uploadToCloudinary(prepared, "photos", resourceType);
 
         const { error: insErr } = await supabase.from("photos").insert({
           uploader_id: currentUser.id,
@@ -156,7 +157,7 @@ export function UploadTab({
     const kind = photo.media_type || "image";
     await deleteFromCloudinary(
       photo.cloudinary_public_id,
-      toCloudinaryResourceType(kind)
+      inferCloudinaryResourceTypeFromUrl(photo.cloudinary_url, kind)
     );
     await supabase.from("photos").delete().eq("id", photo.id);
     setLightboxPhoto(null);
