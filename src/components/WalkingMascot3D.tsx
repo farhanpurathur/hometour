@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { Move } from "lucide-react";
+
+export type AiDockSide = "bottom" | "right" | "left" | "top";
 
 export type MascotMood =
   | "happy"
@@ -296,22 +299,37 @@ interface WalkingMascot3DProps {
   onOpen: () => void;
   isAdmin: boolean;
   isDrawerOpen: boolean;
+  side?: AiDockSide;
+  onChangeSide?: (side: AiDockSide) => void;
 }
+
+const SIDE_CYCLE: AiDockSide[] = ["bottom", "right", "top", "left"];
 
 export function WalkingMascot3D({
   onOpen,
   isAdmin,
   isDrawerOpen,
+  side = "bottom",
+  onChangeSide,
 }: WalkingMascot3DProps) {
   const [stepIdx, setStepIdx] = useState(0);
   const [facingLeft, setFacingLeft] = useState(true);
   const [isWalking, setIsWalking] = useState(true);
-  const [showBubble, setShowBubble] = useState(true);
+  const [dragDelta, setDragDelta] = useState<{ x: number; y: number } | null>(
+    null
+  );
+
+  const dragOriginRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
     const moodTimer = setInterval(() => {
       setStepIdx((i) => (i + 1) % FUNNY_ROTATION.length);
-      setShowBubble(true);
     }, 3600);
 
     const patrolTimer = setInterval(() => {
@@ -331,14 +349,104 @@ export function WalkingMascot3D({
   if (isDrawerOpen) return null;
 
   const current = FUNNY_ROTATION[stepIdx];
+  const isVerticalEdge = side === "left" || side === "right";
+
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).closest("[data-side-btn]")) return;
+    dragOriginRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+
+  function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const origin = dragOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    const dx = e.clientX - origin.startX;
+    const dy = e.clientY - origin.startY;
+    if (!origin.moved && Math.hypot(dx, dy) > 10) {
+      origin.moved = true;
+    }
+    if (origin.moved) {
+      setDragDelta({ x: dx, y: dy });
+    }
+  }
+
+  function handlePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    const origin = dragOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    dragOriginRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+
+    if (origin.moved) {
+      suppressClickRef.current = true;
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 150);
+
+      const w = window.innerWidth || 390;
+      const h = window.innerHeight || 844;
+      const distLeft = e.clientX;
+      const distRight = w - e.clientX;
+      const distTop = e.clientY;
+      const distBottom = h - e.clientY;
+      const min = Math.min(distLeft, distRight, distTop, distBottom);
+
+      let nextSide: AiDockSide = "bottom";
+      if (min === distLeft) nextSide = "left";
+      else if (min === distRight) nextSide = "right";
+      else if (min === distTop) nextSide = "top";
+      else nextSide = "bottom";
+
+      onChangeSide?.(nextSide);
+    }
+    setDragDelta(null);
+  }
+
+  const containerPosClass =
+    side === "top"
+      ? "top-16 right-2 items-start justify-end w-44 h-28"
+      : side === "left"
+      ? "top-1/2 -translate-y-1/2 left-1.5 items-center justify-start w-28 h-44"
+      : side === "right"
+      ? "top-1/2 -translate-y-1/2 right-1.5 items-center justify-end w-28 h-44"
+      : "bottom-20 right-2 items-end justify-end w-44 h-28";
+
+  const patrolAnim = isVerticalEdge
+    ? { x: 0, y: facingLeft ? -28 : 22 }
+    : { x: facingLeft ? -50 : -4, y: 0 };
+
+  const cycleNextSide = () => {
+    const idx = SIDE_CYCLE.indexOf(side);
+    const next = SIDE_CYCLE[(idx + 1) % SIDE_CYCLE.length];
+    onChangeSide?.(next);
+  };
 
   return (
-    <div className="pointer-events-none fixed bottom-20 right-2 z-[600] flex items-end justify-end w-44 h-28">
+    <div
+      className={`pointer-events-none fixed z-[600] flex ${containerPosClass}`}
+    >
       <motion.div
-        animate={{ x: facingLeft ? -54 : -4 }}
-        transition={{ duration: 3.4, ease: "easeInOut" }}
-        className="pointer-events-auto relative flex flex-col items-center cursor-pointer"
-        onClick={onOpen}
+        animate={dragDelta ? { x: dragDelta.x, y: dragDelta.y } : patrolAnim}
+        transition={
+          dragDelta
+            ? { duration: 0 }
+            : { duration: 3.4, ease: "easeInOut" }
+        }
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onClick={() => {
+          if (!suppressClickRef.current) onOpen();
+        }}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
@@ -347,27 +455,40 @@ export function WalkingMascot3D({
             onOpen();
           }
         }}
-        aria-label="Open AI Assistant"
+        aria-label="Open AI Assistant (drag to move to any side)"
+        className="pointer-events-auto relative flex flex-col items-center cursor-grab active:cursor-grabbing touch-none select-none"
       >
         <AnimatePresence mode="wait">
-          {showBubble && (
-            <motion.div
-              key={current.line}
-              initial={{ opacity: 0, y: 6, scale: 0.85 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -4, scale: 0.9 }}
-              transition={{ duration: 0.25 }}
-              className="mb-0.5 whitespace-nowrap rounded-2xl bg-slate-950/90 px-2.5 py-1 text-[10px] font-bold text-white shadow-lg border border-white/15 backdrop-blur-xs"
-            >
-              {current.line}
-            </motion.div>
-          )}
+          <motion.div
+            key={current.line}
+            initial={{ opacity: 0, y: 6, scale: 0.85 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.9 }}
+            transition={{ duration: 0.25 }}
+            className="mb-0.5 flex items-center gap-1 whitespace-nowrap rounded-2xl bg-slate-950/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-lg border border-white/15 backdrop-blur-xs"
+          >
+            <span>{current.line}</span>
+            {onChangeSide && (
+              <button
+                type="button"
+                data-side-btn="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cycleNextSide();
+                }}
+                title="Move AI Assistant to another side (or drag anywhere)"
+                className="ml-0.5 rounded-full bg-white/15 hover:bg-white/30 p-0.5 text-emerald-300"
+              >
+                <Move className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </motion.div>
         </AnimatePresence>
 
         <MascotFace3D
           mood={current.mood}
-          size={58}
-          isWalking={isWalking}
+          size={56}
+          isWalking={isWalking && !dragDelta}
           facingLeft={facingLeft}
           isAdmin={isAdmin}
         />
