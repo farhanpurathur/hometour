@@ -12,7 +12,9 @@ export async function POST(request: Request) {
 
   const body = await request.json().catch(() => ({}));
   const publicId = String(body.publicId || "").trim();
-  const resourceType = body.resourceType === "video" ? "video" : "image";
+  const rawType = String(body.resourceType || "image");
+  const resourceType =
+    rawType === "video" || rawType === "raw" ? rawType : "image";
 
   if (!publicId || !publicId.startsWith("hometour/")) {
     return NextResponse.json({ error: "Invalid asset id" }, { status: 400 });

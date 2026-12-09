@@ -1,4 +1,32 @@
 export type UploadFolder = "avatars" | "photos" | "chat";
+export type CloudinaryResourceType = "image" | "video" | "raw" | "auto";
+export type MediaKind = "image" | "video" | "audio" | "file";
+
+export function detectMediaKind(file: File): MediaKind {
+  const mime = (file.type || "").toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  if (["jpg", "jpeg", "png", "gif", "webp", "heic", "svg"].includes(ext)) {
+    return "image";
+  }
+  if (["mp4", "mov", "webm", "mkv", "m4v", "avi"].includes(ext)) {
+    return "video";
+  }
+  if (["mp3", "wav", "ogg", "m4a", "aac", "opus", "flac"].includes(ext)) {
+    return "audio";
+  }
+  return "file";
+}
+
+export function toCloudinaryResourceType(kind: MediaKind): "image" | "video" | "raw" {
+  if (kind === "image") return "image";
+  // Cloudinary stores & streams both video and audio under resource_type "video"
+  if (kind === "video" || kind === "audio") return "video";
+  return "raw";
+}
 
 export async function compressImageToLimit(
   file: File,
@@ -42,6 +70,7 @@ export async function compressImageToLimit(
     }
   }
 
+  // Final downscale fallback if still over maxBytes
   const smallerCanvas = document.createElement("canvas");
   smallerCanvas.width = Math.max(400, Math.round(width * 0.6));
   smallerCanvas.height = Math.max(400, Math.round(height * 0.6));
@@ -64,8 +93,8 @@ export async function compressImageToLimit(
 export async function uploadToCloudinary(
   file: File,
   folder: UploadFolder,
-  resourceType: "image" | "video" = "image"
-): Promise<{ url: string; publicId: string }> {
+  resourceType: CloudinaryResourceType = "auto"
+): Promise<{ url: string; publicId: string; resourceType: string }> {
   const signRes = await fetch("/api/cloudinary/sign", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -104,16 +133,18 @@ export async function uploadToCloudinary(
   return {
     url: uploaded.secure_url as string,
     publicId: uploaded.public_id as string,
+    resourceType: (uploaded.resource_type as string) || resourceType,
   };
 }
 
 export async function deleteFromCloudinary(
   publicId: string,
-  resourceType: "image" | "video" = "image"
+  resourceType: "image" | "video" | "raw" | "audio" = "image"
 ) {
+  const mapped = resourceType === "audio" ? "video" : resourceType;
   await fetch("/api/cloudinary/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ publicId, resourceType }),
+    body: JSON.stringify({ publicId, resourceType: mapped }),
   }).catch(() => null);
 }

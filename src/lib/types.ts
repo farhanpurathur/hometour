@@ -103,6 +103,8 @@ export interface PhotoItem {
   stop_id: string | null;
   cloudinary_url: string;
   cloudinary_public_id: string;
+  media_type?: "image" | "video" | "audio" | "file" | null;
+  file_name?: string | null;
   caption: string | null;
   created_at: string;
 }
@@ -111,9 +113,10 @@ export interface ChatMessage {
   id: string;
   sender_id: string;
   body: string | null;
-  media_type: "image" | "video" | null;
+  media_type: "image" | "video" | "audio" | "sticker" | "file" | null;
   media_url: string | null;
   media_public_id: string | null;
+  media_name?: string | null;
   reply_to_id: string | null;
   is_pinned: boolean;
   is_deleted: boolean;
