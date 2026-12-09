@@ -532,6 +532,7 @@ export function AdminScheduleMenuSection({
   const [showCreateStop, setShowCreateStop] = useState(false);
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([]);
   const [stopTitle, setStopTitle] = useState("");
+  const [stopTitleEdited, setStopTitleEdited] = useState(false);
   const [stopIconKey, setStopIconKey] = useState("house");
   const [stopMapInput, setStopMapInput] = useState("");
   const [dayNumber, setDayNumber] = useState(1);
@@ -598,10 +599,23 @@ export function AdminScheduleMenuSection({
     }));
   }, [localStops, dayNumbersList, boardDayFilter]);
 
+  function buildDefaultHomeTitle(hostIds: string[]): string {
+    const names = hostIds
+      .map((uid) => profilesById[uid]?.display_name?.trim())
+      .filter((n): n is string => Boolean(n));
+    if (names.length === 0) return "";
+    if (names.length === 1) return `${names[0]}'s Home`;
+    return `${names.join(" & ")}'s Home`;
+  }
+
   function toggleHostSelection(id: string) {
-    setSelectedHostIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    const next = selectedHostIds.includes(id)
+      ? selectedHostIds.filter((x) => x !== id)
+      : [...selectedHostIds, id];
+    setSelectedHostIds(next);
+    if (!stopTitleEdited) {
+      setStopTitle(buildDefaultHomeTitle(next));
+    }
   }
 
   async function saveTripSettings(e: React.FormEvent) {
@@ -686,10 +700,13 @@ export function AdminScheduleMenuSection({
       const finalLng =
         resolvedLoc?.lng ?? hostWithCoords?.approved_lng ?? null;
 
+      const finalTitle =
+        stopTitle.trim() || buildDefaultHomeTitle(selectedHostIds) || null;
+
       const { data: createdStop, error: sErr } = await supabase
         .from("stops")
         .insert({
-          title: stopTitle.trim() || null,
+          title: finalTitle,
           icon_key: stopIconKey || "house",
           day_number: dayNumber,
           sort_order: nextOrder,
@@ -723,6 +740,7 @@ export function AdminScheduleMenuSection({
       const iconMeta = getStopIcon(stopIconKey);
       setSelectedHostIds([]);
       setStopTitle("");
+      setStopTitleEdited(false);
       setStopIconKey("house");
       setStopMapInput("");
       setNotes("");
@@ -730,7 +748,7 @@ export function AdminScheduleMenuSection({
       setFeedback({
         type: "ok",
         text: `${iconMeta.emoji} ${
-          stopTitle.trim() || iconMeta.label
+          finalTitle || iconMeta.label
         } stop added to Day ${dayNumber}!`,
       });
       onRefresh();
@@ -1113,8 +1131,12 @@ export function AdminScheduleMenuSection({
             <input
               type="text"
               value={stopTitle}
-              onChange={(e) => setStopTitle(e.target.value)}
-              placeholder="e.g. Paragon Hotel, Tea Shop, Athirappilly Falls, Bilal's House"
+              onChange={(e) => {
+                const val = e.target.value;
+                setStopTitle(val);
+                setStopTitleEdited(val.trim().length > 0);
+              }}
+              placeholder="e.g. Farhan's Home, Paragon Hotel, Tea Shop, Athirappilly Falls"
               className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
             />
           </div>
