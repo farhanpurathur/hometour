@@ -13,8 +13,10 @@ import {
   Home,
   Link2,
   Loader2,
+  MapPin,
   Maximize2,
   Minimize2,
+  Pencil,
   Plus,
   Trash2,
   UserPlus,
@@ -28,6 +30,8 @@ import {
   FOOD_TYPE_LABELS,
   getFoodIcon,
 } from "@/lib/food-icons";
+import { STOP_ICONS, getStopIcon } from "@/lib/stop-icons";
+import { parseCoordsFromMapInput } from "@/lib/map-utils";
 import type {
   DietaryType,
   FoodType,
@@ -61,6 +65,15 @@ interface DraggableStopCardProps {
   onMoveStep: (stop: Stop, dir: -1 | 1) => void;
   onDragFinished: () => void;
   onUpdateStop: (stopId: string, patch: Partial<Stop>) => Promise<void>;
+  onUpdateStopDetails: (
+    stopId: string,
+    payload: {
+      title: string | null;
+      icon_key: string;
+      mapInput: string;
+      notes: string | null;
+    }
+  ) => Promise<void>;
   onDeleteStop: (stopId: string) => Promise<void>;
   onAddHostToStop: (stopId: string, userId: string) => Promise<void>;
   onRemoveHostFromStop: (stopId: string, userId: string) => Promise<void>;
@@ -79,6 +92,7 @@ function DraggableStopCard({
   onMoveStep,
   onDragFinished,
   onUpdateStop,
+  onUpdateStopDetails,
   onDeleteStop,
   onAddHostToStop,
   onRemoveHostFromStop,
@@ -88,6 +102,17 @@ function DraggableStopCard({
   const dragControls = useDragControls();
   const [joinUserId, setJoinUserId] = useState("");
   const [showJoinPicker, setShowJoinPicker] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(stop.title || "");
+  const [draftIconKey, setDraftIconKey] = useState(stop.icon_key || "house");
+  const [draftMapInput, setDraftMapInput] = useState(
+    stop.map_url ||
+      (stop.lat != null && stop.lng != null ? `${stop.lat},${stop.lng}` : "")
+  );
+  const [draftNotes, setDraftNotes] = useState(stop.notes || "");
+  const [savingDetails, setSavingDetails] = useState(false);
+
+  const stopIcon = getStopIcon(stop.icon_key);
 
   const hosts = useMemo(
     () =>
@@ -139,12 +164,18 @@ function DraggableStopCard({
               <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-slate-950 px-1.5 text-[10px] font-black text-amber-300">
                 #{dayIndex + 1}
               </span>
+              <span
+                className="inline-flex items-center justify-center rounded-lg bg-slate-100 px-1.5 py-0.5 text-sm leading-none"
+                title={stopIcon.label}
+              >
+                {stopIcon.emoji}
+              </span>
               <p className="text-xs font-extrabold text-slate-900 truncate">
-                {hosts.map((h) => h.display_name).join(" & ") ||
-                  stop.title ||
-                  "House Stop"}
+                {stop.title ||
+                  hosts.map((h) => h.display_name).join(" & ") ||
+                  `${stopIcon.label} Stop`}
               </p>
-              {stop.lat ? (
+              {stop.lat != null && stop.lng != null ? (
                 <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[9px] font-bold text-emerald-700">
                   📍 Pin Ready
                 </span>
@@ -154,15 +185,40 @@ function DraggableStopCard({
                 </span>
               )}
             </div>
-            {stop.title && hosts.length > 0 && (
+            {hosts.length > 0 && (
               <p className="text-[11px] font-medium text-slate-500 truncate mt-0.5">
-                🏠 {stop.title}
+                {stop.title
+                  ? `Host: ${hosts.map((h) => h.display_name).join(" & ")}`
+                  : `${stopIcon.label} • ${hosts.length} host${hosts.length > 1 ? "s" : ""}`}
               </p>
             )}
           </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setDraftTitle(stop.title || "");
+              setDraftIconKey(stop.icon_key || "house");
+              setDraftMapInput(
+                stop.map_url ||
+                  (stop.lat != null && stop.lng != null
+                    ? `${stop.lat},${stop.lng}`
+                    : "")
+              );
+              setDraftNotes(stop.notes || "");
+              setEditingDetails((v) => !v);
+            }}
+            className={`rounded-lg border p-1.5 transition ${
+              editingDetails
+                ? "bg-blue-600 border-blue-600 text-white"
+                : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+            }`}
+            title="Edit stop name, icon & location"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
           <button
             type="button"
             onClick={() => onMoveStep(stop, -1)}
@@ -189,6 +245,85 @@ function DraggableStopCard({
           </button>
         </div>
       </div>
+
+      {/* Inline Edit Stop Name, Icon, Location & Notes */}
+      {editingDetails && (
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+          <p className="text-[11px] font-bold text-blue-950">
+            Edit Stop Name, Icon &amp; Location
+          </p>
+          <input
+            type="text"
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            placeholder="Stop name (e.g. Chaya Shop, Beach View, Bilal's House)"
+            className="w-full rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs text-slate-900"
+          />
+          <div className="grid grid-cols-5 gap-1.5">
+            {STOP_ICONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setDraftIconKey(opt.key)}
+                className={`flex flex-col items-center justify-center rounded-xl py-1.5 px-1 text-center border transition ${
+                  draftIconKey === opt.key
+                    ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
+                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <span className="text-base leading-none">{opt.emoji}</span>
+                <span className="mt-0.5 text-[9px] font-semibold truncate max-w-full">
+                  {opt.label.split(" ")[0]}
+                </span>
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={draftMapInput}
+            onChange={(e) => setDraftMapInput(e.target.value)}
+            placeholder="Google Maps link (maps.app.goo.gl/...) or lat,lng"
+            className="w-full rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs text-slate-900"
+          />
+          <input
+            type="text"
+            value={draftNotes}
+            onChange={(e) => setDraftNotes(e.target.value)}
+            placeholder="Notes (landmark, parking, ticket info...)"
+            className="w-full rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs text-slate-900"
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={savingDetails}
+              onClick={async () => {
+                setSavingDetails(true);
+                try {
+                  await onUpdateStopDetails(stop.id, {
+                    title: draftTitle.trim() || null,
+                    icon_key: draftIconKey,
+                    mapInput: draftMapInput.trim(),
+                    notes: draftNotes.trim() || null,
+                  });
+                  setEditingDetails(false);
+                } finally {
+                  setSavingDetails(false);
+                }
+              }}
+              className="flex-1 rounded-xl bg-blue-600 py-2 text-xs font-bold text-white disabled:opacity-50"
+            >
+              {savingDetails ? "Saving..." : "Save Changes"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingDetails(false)}
+              className="rounded-xl bg-white border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Inline Time (Hr:Min AM/PM), Day, Status & Duration Controls */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
@@ -393,10 +528,12 @@ export function AdminScheduleMenuSection({
   const [announcement, setAnnouncement] = useState(settings.announcement || "");
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Collapsible Create Stop (+ Join Houses)
+  // Collapsible Create Stop (+ Houses, Shops, Cafes, Tour Places, Swim, etc.)
   const [showCreateStop, setShowCreateStop] = useState(false);
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([]);
   const [stopTitle, setStopTitle] = useState("");
+  const [stopIconKey, setStopIconKey] = useState("house");
+  const [stopMapInput, setStopMapInput] = useState("");
   const [dayNumber, setDayNumber] = useState(1);
   const [timeLabel, setTimeLabel] = useState("09:00 AM");
   const [durationMinutes, setDurationMinutes] = useState(45);
@@ -495,13 +632,34 @@ export function AdminScheduleMenuSection({
     }
   }
 
+  async function resolveMapInput(input: string) {
+    const clean = input.trim();
+    if (!clean) return null;
+    const direct = parseCoordsFromMapInput(clean);
+    if (direct) {
+      return { mapUrl: clean, lat: direct.lat, lng: direct.lng };
+    }
+    const res = await fetch("/api/resolve-map-link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: clean }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Invalid Google Maps link");
+    return {
+      mapUrl: (data.resolvedUrl as string) || clean,
+      lat: (data.lat as number | null) ?? null,
+      lng: (data.lng as number | null) ?? null,
+    };
+  }
+
   async function handleCreateStop(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
     if (selectedHostIds.length === 0 && !stopTitle.trim()) {
       setFeedback({
         type: "err",
-        text: "Select at least 1 student (or 2+ to join their house) or enter a stop label.",
+        text: "Enter a stop name (or tap 1+ student hosts below).",
       });
       return;
     }
@@ -513,19 +671,31 @@ export function AdminScheduleMenuSection({
       const nextOrder =
         dayStops.reduce((m, s) => Math.max(m, s.sort_order), 0) + 1;
 
+      const resolvedLoc = stopMapInput.trim()
+        ? await resolveMapInput(stopMapInput)
+        : null;
+
       const hostWithCoords = selectedHostIds
         .map((id) => profilesById[id])
         .find((p) => p?.approved_lat != null && p?.approved_lng != null);
+
+      const finalMapUrl =
+        resolvedLoc?.mapUrl ?? hostWithCoords?.approved_map_url ?? null;
+      const finalLat =
+        resolvedLoc?.lat ?? hostWithCoords?.approved_lat ?? null;
+      const finalLng =
+        resolvedLoc?.lng ?? hostWithCoords?.approved_lng ?? null;
 
       const { data: createdStop, error: sErr } = await supabase
         .from("stops")
         .insert({
           title: stopTitle.trim() || null,
+          icon_key: stopIconKey || "house",
           day_number: dayNumber,
           sort_order: nextOrder,
-          map_url: hostWithCoords?.approved_map_url ?? null,
-          lat: hostWithCoords?.approved_lat ?? null,
-          lng: hostWithCoords?.approved_lng ?? null,
+          map_url: finalMapUrl,
+          lat: finalLat,
+          lng: finalLng,
           planned_time_label: timeLabel.trim() || null,
           duration_minutes: durationMinutes || 45,
           notes: notes.trim() || null,
@@ -550,16 +720,18 @@ export function AdminScheduleMenuSection({
         if (hErr) throw hErr;
       }
 
+      const iconMeta = getStopIcon(stopIconKey);
       setSelectedHostIds([]);
       setStopTitle("");
+      setStopIconKey("house");
+      setStopMapInput("");
       setNotes("");
       setShowCreateStop(false);
       setFeedback({
         type: "ok",
-        text:
-          selectedHostIds.length > 1
-            ? "Joined house stop added to schedule!"
-            : "House stop added to schedule!",
+        text: `${iconMeta.emoji} ${
+          stopTitle.trim() || iconMeta.label
+        } stop added to Day ${dayNumber}!`,
       });
       onRefresh();
     } catch (err) {
@@ -638,6 +810,45 @@ export function AdminScheduleMenuSection({
     const supabase = createClient();
     await supabase.from("stops").update(patch).eq("id", stopId);
     onRefresh();
+  }
+
+  async function updateStopDetails(
+    stopId: string,
+    payload: {
+      title: string | null;
+      icon_key: string;
+      mapInput: string;
+      notes: string | null;
+    }
+  ) {
+    setFeedback(null);
+    try {
+      const patch: Partial<Stop> = {
+        title: payload.title,
+        icon_key: payload.icon_key,
+        notes: payload.notes,
+      };
+      if (payload.mapInput) {
+        const resolved = await resolveMapInput(payload.mapInput);
+        if (resolved) {
+          patch.map_url = resolved.mapUrl;
+          patch.lat = resolved.lat;
+          patch.lng = resolved.lng;
+        }
+      } else {
+        patch.map_url = null;
+        patch.lat = null;
+        patch.lng = null;
+      }
+      await updateStopField(stopId, patch);
+      setFeedback({ type: "ok", text: "Stop details & location updated!" });
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Failed to update stop",
+      });
+      throw err;
+    }
   }
 
   async function deleteStop(stopId: string) {
@@ -766,7 +977,7 @@ export function AdminScheduleMenuSection({
           }`}
         >
           <Plus className="h-3.5 w-3.5" />
-          Add / Join House Stop
+          Add Stop / House
         </button>
 
         <button
@@ -866,7 +1077,7 @@ export function AdminScheduleMenuSection({
         </form>
       )}
 
-      {/* Collapsible Add House Stop / Join Houses Card with Hr/Min/AM-PM Picker */}
+      {/* Collapsible Add Stop Card: Name -> Icon -> Location -> Time & Options */}
       {showCreateStop && (
         <form
           onSubmit={handleCreateStop}
@@ -877,11 +1088,11 @@ export function AdminScheduleMenuSection({
               <Home className="h-4 w-4 text-blue-600" />
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  Add House Stop / Join Houses
+                  Add Schedule Stop
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Tap 1 student, or tap 2+ students to join their house as one
-                  stop.
+                  Add student houses, other houses, shops, cafes, hotels, tour
+                  places, or swim spots.
                 </p>
               </div>
             </div>
@@ -894,30 +1105,63 @@ export function AdminScheduleMenuSection({
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-1 rounded-2xl bg-slate-50 border border-slate-100">
-            {(unassignedStudents.length > 0
-              ? unassignedStudents
-              : profiles
-            ).map((u) => {
-              const active = selectedHostIds.includes(u.id);
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => toggleHostSelection(u.id)}
-                  className={`rounded-full px-3 py-1.5 text-[11px] font-semibold border transition ${
-                    active
-                      ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
-                      : "bg-white text-slate-700 border-slate-200"
-                  }`}
-                >
-                  {u.display_name}
-                  {u.approved_lat ? " 📍" : ""}
-                </button>
-              );
-            })}
+          {/* 1. Stop Name */}
+          <div>
+            <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+              1. Stop Name
+            </label>
+            <input
+              type="text"
+              value={stopTitle}
+              onChange={(e) => setStopTitle(e.target.value)}
+              placeholder="e.g. Paragon Hotel, Tea Shop, Athirappilly Falls, Bilal's House"
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
           </div>
 
+          {/* 2. Icon Picker (House, Other House, Shop, Cafe, Hotel, Tour Place, Swim, etc.) */}
+          <div>
+            <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-600">
+              2. Pick Stop Icon ({getStopIcon(stopIconKey).emoji}{" "}
+              {getStopIcon(stopIconKey).label})
+            </label>
+            <div className="grid grid-cols-5 gap-1.5">
+              {STOP_ICONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setStopIconKey(opt.key)}
+                  className={`flex flex-col items-center justify-center rounded-2xl py-2 px-1 border transition ${
+                    stopIconKey === opt.key
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs scale-[1.03]"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <span className="text-lg leading-none">{opt.emoji}</span>
+                  <span className="mt-1 text-[10px] font-semibold truncate max-w-full">
+                    {opt.label.split(" ")[0]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 3. Location (Google Maps Link or lat,lng) */}
+          <div>
+            <label className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+              <MapPin className="h-3 w-3 text-blue-600" />
+              3. Location (Google Maps Link or Coordinates)
+            </label>
+            <input
+              type="text"
+              value={stopMapInput}
+              onChange={(e) => setStopMapInput(e.target.value)}
+              placeholder="https://maps.app.goo.gl/... or 10.8505,76.2711 (auto-fills from host if blank)"
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          {/* 4. Day, Time, Stay Duration & Notes */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <select
               value={dayNumber}
@@ -936,13 +1180,6 @@ export function AdminScheduleMenuSection({
 
             <TimePicker12h value={timeLabel} onChange={setTimeLabel} />
 
-            <input
-              type="text"
-              value={stopTitle}
-              onChange={(e) => setStopTitle(e.target.value)}
-              placeholder="House label (optional)"
-              className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-            />
             <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2">
               <span className="text-[11px] font-semibold text-slate-500">
                 Stay:
@@ -957,15 +1194,46 @@ export function AdminScheduleMenuSection({
               />
               <span className="text-[11px] text-slate-500">mins</span>
             </div>
+
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Notes (parking, entry fee, landmark...)"
+              className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+            />
           </div>
 
-          <input
-            type="text"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Notes (parking, landmark, etc.)"
-            className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-          />
+          {/* Optional: Link Student Host(s) */}
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-semibold text-slate-500">
+              Optional: Link / Join Student Host(s) (leave empty for shops, tour
+              places, hotels, swim, or other houses)
+            </p>
+            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-1.5 rounded-2xl bg-slate-50 border border-slate-100">
+              {(unassignedStudents.length > 0
+                ? unassignedStudents
+                : profiles
+              ).map((u) => {
+                const active = selectedHostIds.includes(u.id);
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => toggleHostSelection(u.id)}
+                    className={`rounded-full px-3 py-1.5 text-[11px] font-semibold border transition ${
+                      active
+                        ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
+                        : "bg-white text-slate-700 border-slate-200"
+                    }`}
+                  >
+                    {u.display_name}
+                    {u.approved_lat ? " 📍" : ""}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <button
             type="submit"
@@ -978,8 +1246,8 @@ export function AdminScheduleMenuSection({
               <>
                 <Plus className="h-4 w-4" />
                 {selectedHostIds.length > 1
-                  ? `Create Joined House (${selectedHostIds.length} Hosts)`
-                  : "Add to Drag & Drop Schedule"}
+                  ? `Create Joined Stop (${selectedHostIds.length} Hosts)`
+                  : "Add Stop to Drag & Drop Schedule"}
               </>
             )}
           </button>
@@ -1042,7 +1310,7 @@ export function AdminScheduleMenuSection({
                 Day {day}
               </span>
               <span className="text-[11px] font-semibold text-slate-500">
-                {items.length} house{items.length === 1 ? "" : "s"}
+                {items.length} stop{items.length === 1 ? "" : "s"}
               </span>
             </div>
 
@@ -1070,6 +1338,7 @@ export function AdminScheduleMenuSection({
                     onMoveStep={moveStopStep}
                     onDragFinished={() => persistDayOrder(day)}
                     onUpdateStop={updateStopField}
+                    onUpdateStopDetails={updateStopDetails}
                     onDeleteStop={deleteStop}
                     onAddHostToStop={addHostToStop}
                     onRemoveHostFromStop={removeHostFromStop}
