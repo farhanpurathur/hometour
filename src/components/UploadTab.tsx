@@ -18,11 +18,17 @@ import {
   compressImageToLimit,
   deleteFromCloudinary,
   detectMediaKind,
+  getCloudinaryVideoPosterUrl,
   inferCloudinaryResourceTypeFromUrl,
+  optimizeCloudinaryImageUrl,
   toCloudinaryResourceType,
-  uploadAudioResilient,
   uploadToCloudinary,
 } from "@/lib/cloudinary-client";
+import {
+  deleteAudioFromSupabase,
+  isSupabaseAudioUrl,
+  uploadAudioToSupabase,
+} from "@/lib/supabase-audio";
 import type { PhotoItem, Profile, StopHost } from "@/lib/types";
 
 const MAX_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB limit per file
@@ -33,6 +39,8 @@ interface UploadTabProps {
   stopHosts: StopHost[];
   photos: PhotoItem[];
   onRefresh: () => void;
+  onPhotoAdded?: (photo: PhotoItem) => void;
+  onPhotoRemoved?: (photoId: string) => void;
 }
 
 export function UploadTab({
@@ -41,6 +49,8 @@ export function UploadTab({
   stopHosts,
   photos,
   onRefresh,
+  onPhotoAdded,
+  onPhotoRemoved,
 }: UploadTabProps) {
   const [targetValue, setTargetValue] = useState<string>("general");
   const [caption, setCaption] = useState("");
@@ -116,35 +126,57 @@ export function UploadTab({
         const resourceType = toCloudinaryResourceType(kind);
         const prepared =
           kind === "image"
-            ? await compressImageToLimit(file, 2 * 1024 * 1024)
+            ? await compressImageToLimit(file, 1.2 * 1024 * 1024, 1400)
             : file;
 
-        const uploaded =
-          kind === "audio"
-            ? await uploadAudioResilient(prepared, "photos")
-            : await uploadToCloudinary(prepared, "photos", resourceType);
+        let mediaUrl: string;
+        let storageKey: string;
+        if (kind === "audio") {
+          const uploadedAudio = await uploadAudioToSupabase(
+            prepared,
+            "photos",
+            currentUser.id
+          );
+          mediaUrl = uploadedAudio.url;
+          storageKey = uploadedAudio.storagePath;
+        } else {
+          const uploadedCloud = await uploadToCloudinary(
+            prepared,
+            "photos",
+            resourceType
+          );
+          mediaUrl = uploadedCloud.url;
+          storageKey = uploadedCloud.publicId;
+        }
 
-        const { error: insErr } = await supabase.from("photos").insert({
-          uploader_id: currentUser.id,
-          category: isGeneral ? "general" : "house",
-          target_user_id: targetUserId,
-          stop_id: linkedStop,
-          cloudinary_url: uploaded.url,
-          cloudinary_public_id: uploaded.publicId,
-          media_type: kind,
-          file_name: file.name,
-          caption: caption.trim() || null,
-        });
+        const { data: insertedRow, error: insErr } = await supabase
+          .from("photos")
+          .insert({
+            uploader_id: currentUser.id,
+            category: isGeneral ? "general" : "house",
+            target_user_id: targetUserId,
+            stop_id: linkedStop,
+            cloudinary_url: mediaUrl,
+            cloudinary_public_id: storageKey,
+            media_type: kind,
+            file_name: file.name,
+            caption: caption.trim() || null,
+          })
+          .select("*")
+          .single();
         if (insErr) throw insErr;
+        if (insertedRow && onPhotoAdded) {
+          onPhotoAdded(insertedRow as PhotoItem);
+        }
         count += 1;
       }
 
       setSelectedFiles([]);
       setCaption("");
       setStatusMsg(
-        `Uploaded ${count} item${count > 1 ? "s" : ""} securely to Cloudinary!`
+        `Uploaded ${count} item${count > 1 ? "s" : ""} securely!`
       );
-      onRefresh();
+      if (!onPhotoAdded) onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
@@ -155,13 +187,23 @@ export function UploadTab({
   async function handleDeletePhoto(photo: PhotoItem) {
     const supabase = createClient();
     const kind = photo.media_type || "image";
-    await deleteFromCloudinary(
-      photo.cloudinary_public_id,
-      inferCloudinaryResourceTypeFromUrl(photo.cloudinary_url, kind)
-    );
+    if (isSupabaseAudioUrl(photo.cloudinary_url)) {
+      await deleteAudioFromSupabase(
+        photo.cloudinary_public_id || photo.cloudinary_url
+      );
+    } else {
+      await deleteFromCloudinary(
+        photo.cloudinary_public_id,
+        inferCloudinaryResourceTypeFromUrl(photo.cloudinary_url, kind)
+      );
+    }
     await supabase.from("photos").delete().eq("id", photo.id);
     setLightboxPhoto(null);
-    onRefresh();
+    if (onPhotoRemoved) {
+      onPhotoRemoved(photo.id);
+    } else {
+      onRefresh();
+    }
   }
 
   return (
@@ -177,10 +219,10 @@ export function UploadTab({
           </div>
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              Upload Media &amp; Files (Cloudinary)
+              Upload Media &amp; Files
             </h2>
             <p className="text-[11px] text-slate-500">
-              Share photos, videos, audio clips, or documents tagged by house
+              Photos, videos &amp; files on Cloudinary • fast audio on Supabase
             </p>
           </div>
         </div>
@@ -282,7 +324,7 @@ export function UploadTab({
           {uploading ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Uploading to Cloudinary...
+              Uploading media...
             </>
           ) : (
             "Upload Media"
@@ -381,19 +423,26 @@ export function UploadTab({
               >
                 {kind === "image" ? (
                   <img
-                    src={photo.cloudinary_url}
+                    src={optimizeCloudinaryImageUrl(photo.cloudinary_url, 480)}
                     alt={photo.caption || "Tour photo"}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover transition group-hover:scale-105"
                   />
                 ) : kind === "video" ? (
                   <div className="relative h-full w-full bg-slate-900 flex items-center justify-center">
-                    <video
-                      src={photo.cloudinary_url}
-                      muted
-                      playsInline
-                      preload="metadata"
-                      className="h-full w-full object-cover opacity-80"
-                    />
+                    {getCloudinaryVideoPosterUrl(photo.cloudinary_url, 480) && (
+                      <img
+                        src={getCloudinaryVideoPosterUrl(
+                          photo.cloudinary_url,
+                          480
+                        )}
+                        alt={photo.caption || photo.file_name || "Tour video"}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover opacity-80"
+                      />
+                    )}
                     <div className="absolute inset-0 flex items-center justify-center">
                       <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-lg">
                         <Film className="h-5 w-5" />
