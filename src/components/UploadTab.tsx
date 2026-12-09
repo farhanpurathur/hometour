@@ -1,14 +1,29 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { Camera, CheckCircle2, Loader2, Trash2, Upload, X } from "lucide-react";
+import {
+  Camera,
+  CheckCircle2,
+  Download,
+  FileText,
+  Film,
+  Loader2,
+  Music,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
   compressImageToLimit,
   deleteFromCloudinary,
+  detectMediaKind,
+  toCloudinaryResourceType,
   uploadToCloudinary,
 } from "@/lib/cloudinary-client";
 import type { PhotoItem, Profile, StopHost } from "@/lib/types";
+
+const MAX_MEDIA_BYTES = 35 * 1024 * 1024; // 35 MB limit per file
 
 interface UploadTabProps {
   currentUser: Profile;
@@ -30,6 +45,9 @@ export function UploadTab({
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const [filterKey, setFilterKey] = useState<string>("all");
+  const [mediaFilter, setMediaFilter] = useState<
+    "all" | "image" | "video" | "audio" | "file"
+  >("all");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<PhotoItem | null>(null);
@@ -50,11 +68,20 @@ export function UploadTab({
   );
 
   const filteredPhotos = useMemo(() => {
-    if (filterKey === "all") return photos;
-    if (filterKey === "general")
-      return photos.filter((p) => p.category === "general");
-    return photos.filter((p) => p.target_user_id === filterKey);
-  }, [photos, filterKey]);
+    return photos.filter((p) => {
+      if (filterKey === "general" && p.category !== "general") return false;
+      if (
+        filterKey !== "all" &&
+        filterKey !== "general" &&
+        p.target_user_id !== filterKey
+      ) {
+        return false;
+      }
+      const kind = p.media_type || "image";
+      if (mediaFilter !== "all" && kind !== mediaFilter) return false;
+      return true;
+    });
+  }, [photos, filterKey, mediaFilter]);
 
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
@@ -62,7 +89,13 @@ export function UploadTab({
     setStatusMsg(null);
 
     if (selectedFiles.length === 0) {
-      setError("Please select at least one photo to upload.");
+      setError("Please select at least one photo, video, audio, or file.");
+      return;
+    }
+
+    const tooLarge = selectedFiles.find((f) => f.size > MAX_MEDIA_BYTES);
+    if (tooLarge) {
+      setError(`"${tooLarge.name}" exceeds the 35 MB upload limit.`);
       return;
     }
 
@@ -77,8 +110,19 @@ export function UploadTab({
 
       let count = 0;
       for (const file of selectedFiles) {
-        const compressed = await compressImageToLimit(file, 2 * 1024 * 1024);
-        const uploaded = await uploadToCloudinary(compressed, "photos", "image");
+        const kind = detectMediaKind(file);
+        const resourceType = toCloudinaryResourceType(kind);
+        const prepared =
+          kind === "image"
+            ? await compressImageToLimit(file, 2 * 1024 * 1024)
+            : file;
+
+        const uploaded = await uploadToCloudinary(
+          prepared,
+          "photos",
+          resourceType
+        );
+
         const { error: insErr } = await supabase.from("photos").insert({
           uploader_id: currentUser.id,
           category: isGeneral ? "general" : "house",
@@ -86,6 +130,8 @@ export function UploadTab({
           stop_id: linkedStop,
           cloudinary_url: uploaded.url,
           cloudinary_public_id: uploaded.publicId,
+          media_type: kind,
+          file_name: file.name,
           caption: caption.trim() || null,
         });
         if (insErr) throw insErr;
@@ -95,7 +141,7 @@ export function UploadTab({
       setSelectedFiles([]);
       setCaption("");
       setStatusMsg(
-        `Uploaded ${count} photo${count > 1 ? "s" : ""} to Cloudinary!`
+        `Uploaded ${count} item${count > 1 ? "s" : ""} securely to Cloudinary!`
       );
       onRefresh();
     } catch (err) {
@@ -107,7 +153,11 @@ export function UploadTab({
 
   async function handleDeletePhoto(photo: PhotoItem) {
     const supabase = createClient();
-    await deleteFromCloudinary(photo.cloudinary_public_id, "image");
+    const kind = photo.media_type || "image";
+    await deleteFromCloudinary(
+      photo.cloudinary_public_id,
+      toCloudinaryResourceType(kind)
+    );
     await supabase.from("photos").delete().eq("id", photo.id);
     setLightboxPhoto(null);
     onRefresh();
@@ -115,6 +165,7 @@ export function UploadTab({
 
   return (
     <div className="space-y-4 pb-6">
+      {/* Upload Card */}
       <form
         onSubmit={handleUpload}
         className="rounded-3xl bg-white border border-slate-200 p-4 shadow-xs space-y-3.5"
@@ -125,14 +176,15 @@ export function UploadTab({
           </div>
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              Upload Tour Photos
+              Upload Media &amp; Files (Cloudinary)
             </h2>
             <p className="text-[11px] text-slate-500">
-              Tag General moments or a student&apos;s house (shows on Home map too!)
+              Share photos, videos, audio clips, or documents tagged by house
             </p>
           </div>
         </div>
 
+        {/* Select General or Student's House */}
         <div>
           <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
             Select Category / House
@@ -151,11 +203,12 @@ export function UploadTab({
           </select>
         </div>
 
+        {/* Pick Any Media / File */}
         <div>
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -171,20 +224,32 @@ export function UploadTab({
           >
             <Upload className="h-4 w-4 text-indigo-600" />
             {selectedFiles.length > 0
-              ? `${selectedFiles.length} photo(s) selected — tap to change`
-              : "Tap to pick photos (max 6 at once)"}
+              ? `${selectedFiles.length} file(s) selected — tap to change`
+              : "Tap to pick photos, videos, audio, or files (max 6)"}
           </button>
 
           {selectedFiles.length > 0 && (
             <div className="mt-2 flex gap-2 overflow-x-auto no-scrollbar">
-              {selectedFiles.map((f, idx) => (
-                <div
-                  key={`${f.name}-${idx}`}
-                  className="shrink-0 rounded-xl bg-slate-100 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 border border-slate-200"
-                >
-                  {f.name}
-                </div>
-              ))}
+              {selectedFiles.map((f, idx) => {
+                const kind = detectMediaKind(f);
+                return (
+                  <div
+                    key={`${f.name}-${idx}`}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 border border-slate-200"
+                  >
+                    <span>
+                      {kind === "video"
+                        ? "🎥"
+                        : kind === "audio"
+                        ? "🎵"
+                        : kind === "file"
+                        ? "📎"
+                        : "📷"}
+                    </span>
+                    <span className="max-w-[140px] truncate">{f.name}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -193,7 +258,7 @@ export function UploadTab({
           type="text"
           value={caption}
           onChange={(e) => setCaption(e.target.value)}
-          placeholder="Optional caption (e.g. Welcome drinks at Arun's home!)"
+          placeholder="Optional caption or note..."
           className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
         />
 
@@ -216,14 +281,41 @@ export function UploadTab({
           {uploading ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Uploading...
+              Uploading to Cloudinary...
             </>
           ) : (
-            "Upload Photo(s)"
+            "Upload Media"
           )}
         </button>
       </form>
 
+      {/* Media Type Filter Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+        {(
+          [
+            { key: "all", label: "All Media" },
+            { key: "image", label: "📷 Photos" },
+            { key: "video", label: "🎥 Videos" },
+            { key: "audio", label: "🎵 Audio" },
+            { key: "file", label: "📎 Files" },
+          ] as const
+        ).map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            onClick={() => setMediaFilter(m.key)}
+            className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+              mediaFilter === m.key
+                ? "bg-indigo-600 text-white shadow-2xs"
+                : "bg-white text-slate-600 border border-slate-200"
+            }`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Category / House Filter Pills */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
         <button
           type="button"
@@ -267,9 +359,10 @@ export function UploadTab({
         })}
       </div>
 
+      {/* Media Grid */}
       {filteredPhotos.length === 0 ? (
         <div className="rounded-3xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">
-          No photos in this category yet.
+          No media or files in this category yet.
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -277,6 +370,7 @@ export function UploadTab({
             const target = photo.target_user_id
               ? profilesById[photo.target_user_id]
               : null;
+            const kind = photo.media_type || "image";
             return (
               <button
                 key={photo.id}
@@ -284,11 +378,43 @@ export function UploadTab({
                 onClick={() => setLightboxPhoto(photo)}
                 className="group relative aspect-square overflow-hidden rounded-2xl bg-slate-200 border border-slate-200 text-left"
               >
-                <img
-                  src={photo.cloudinary_url}
-                  alt={photo.caption || "Tour photo"}
-                  className="h-full w-full object-cover transition group-hover:scale-105"
-                />
+                {kind === "image" ? (
+                  <img
+                    src={photo.cloudinary_url}
+                    alt={photo.caption || "Tour photo"}
+                    className="h-full w-full object-cover transition group-hover:scale-105"
+                  />
+                ) : kind === "video" ? (
+                  <div className="relative h-full w-full bg-slate-900 flex items-center justify-center">
+                    <video
+                      src={photo.cloudinary_url}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="h-full w-full object-cover opacity-80"
+                    />
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-lg">
+                        <Film className="h-5 w-5" />
+                      </span>
+                    </div>
+                  </div>
+                ) : kind === "audio" ? (
+                  <div className="h-full w-full bg-gradient-to-br from-emerald-600 to-teal-700 flex flex-col items-center justify-center p-3 text-white">
+                    <Music className="h-8 w-8 mb-1.5" />
+                    <p className="text-[11px] font-bold text-center line-clamp-2">
+                      {photo.file_name || photo.caption || "Audio Clip"}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="h-full w-full bg-gradient-to-br from-slate-800 to-indigo-950 flex flex-col items-center justify-center p-3 text-white">
+                    <FileText className="h-8 w-8 mb-1.5 text-indigo-300" />
+                    <p className="text-[11px] font-bold text-center line-clamp-2">
+                      {photo.file_name || photo.caption || "Shared File"}
+                    </p>
+                  </div>
+                )}
+
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent p-2">
                   <span className="inline-block rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
                     {photo.category === "general"
@@ -302,26 +428,38 @@ export function UploadTab({
         </div>
       )}
 
+      {/* Preview Lightbox with Delete / Download Option */}
       {lightboxPhoto && (
         <div
           className="fixed inset-0 z-[1000] bg-slate-950/92 flex flex-col items-center justify-center p-4"
           onClick={() => setLightboxPhoto(null)}
         >
           <div
-            className="w-full max-w-lg flex items-center justify-between text-white mb-3"
+            className="w-full max-w-lg flex items-center justify-between text-white mb-3 gap-2"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="text-xs">
-              <p className="font-bold">
+            <div className="text-xs min-w-0">
+              <p className="font-bold truncate">
                 Uploaded by{" "}
                 {profilesById[lightboxPhoto.uploader_id]?.display_name ||
                   "Batchmate"}
               </p>
-              {lightboxPhoto.caption && (
-                <p className="text-slate-300">{lightboxPhoto.caption}</p>
+              {(lightboxPhoto.caption || lightboxPhoto.file_name) && (
+                <p className="text-slate-300 truncate">
+                  {lightboxPhoto.caption || lightboxPhoto.file_name}
+                </p>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={lightboxPhoto.cloudinary_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                download={lightboxPhoto.file_name || undefined}
+                className="rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold text-white inline-flex items-center gap-1"
+              >
+                <Download className="h-3.5 w-3.5" /> Open
+              </a>
               {(lightboxPhoto.uploader_id === currentUser.id ||
                 currentUser.role === "admin") && (
                 <button
@@ -341,12 +479,53 @@ export function UploadTab({
               </button>
             </div>
           </div>
-          <img
-            src={lightboxPhoto.cloudinary_url}
-            alt={lightboxPhoto.caption || "Preview"}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[78dvh] max-w-full rounded-2xl object-contain"
-          />
+
+          <div onClick={(e) => e.stopPropagation()} className="max-w-lg w-full flex justify-center">
+            {(lightboxPhoto.media_type || "image") === "image" ? (
+              <img
+                src={lightboxPhoto.cloudinary_url}
+                alt={lightboxPhoto.caption || "Preview"}
+                className="max-h-[78dvh] max-w-full rounded-2xl object-contain"
+              />
+            ) : lightboxPhoto.media_type === "video" ? (
+              <video
+                src={lightboxPhoto.cloudinary_url}
+                controls
+                autoPlay
+                playsInline
+                className="max-h-[78dvh] w-full rounded-2xl bg-black"
+              />
+            ) : lightboxPhoto.media_type === "audio" ? (
+              <div className="w-full rounded-3xl bg-white p-6 text-center space-y-4">
+                <Music className="h-12 w-12 text-emerald-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-900 break-words">
+                  {lightboxPhoto.file_name || "Audio Recording"}
+                </p>
+                <audio
+                  src={lightboxPhoto.cloudinary_url}
+                  controls
+                  autoPlay
+                  className="w-full"
+                />
+              </div>
+            ) : (
+              <div className="w-full rounded-3xl bg-white p-6 text-center space-y-4">
+                <FileText className="h-12 w-12 text-indigo-600 mx-auto" />
+                <p className="text-sm font-bold text-slate-900 break-words">
+                  {lightboxPhoto.file_name || "Uploaded File"}
+                </p>
+                <a
+                  href={lightboxPhoto.cloudinary_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={lightboxPhoto.file_name || undefined}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white"
+                >
+                  <Download className="h-4 w-4" /> Download / View File
+                </a>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
