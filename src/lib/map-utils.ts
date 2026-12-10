@@ -15,6 +15,25 @@ export function isValidCoords(lat: number, lng: number): boolean {
   );
 }
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function parseDmsToDecimal(
+  deg: string,
+  min: string,
+  sec: string,
+  hemi: string
+): number {
+  const val =
+    parseFloat(deg) + parseFloat(min) / 60 + parseFloat(sec) / 3600;
+  return hemi === "S" || hemi === "W" ? -val : val;
+}
+
 /**
  * Extracts lat/lng directly from common Google Maps URL formats or plain "lat, lng" text.
  */
@@ -23,42 +42,71 @@ export function parseCoordsFromMapInput(input: string): ParsedCoords | null {
   if (!raw) return null;
 
   // Plain "lat, lng"
-  const plainMatch = raw.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  const plainMatch = raw.match(
+    /^([+-]?\d{1,2}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)$/
+  );
   if (plainMatch) {
     const lat = parseFloat(plainMatch[1]);
     const lng = parseFloat(plainMatch[2]);
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
-  // !3dLAT!4dLNG (Google Maps place pin)
-  const dataPinMatch = raw.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  // !3dLAT!4dLNG or URL-encoded %213dLAT%214dLNG (Google Maps place pin)
+  const dataPinMatch = raw.match(
+    /(?:!|%21)3d(-?\d+\.\d+)(?:!|%21)4d(-?\d+\.\d+)/i
+  );
   if (dataPinMatch) {
     const lat = parseFloat(dataPinMatch[1]);
     const lng = parseFloat(dataPinMatch[2]);
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
-  // @LAT,LNG,zoom
-  const atMatch = raw.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-  if (atMatch) {
-    const lat = parseFloat(atMatch[1]);
-    const lng = parseFloat(atMatch[2]);
-    if (isValidCoords(lat, lng)) return { lat, lng };
-  }
-
-  // ?q=LAT,LNG or ?query=LAT,LNG or &ll=LAT,LNG or &destination=LAT,LNG
-  const queryMatch = raw.match(/[?&](?:q|query|ll|destination|center)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
+  // ?q=LAT,LNG / ?q=loc:LAT,LNG / ?query= / &ll= / &destination= / &center= / &viewpoint=
+  const queryMatch = raw.match(
+    /[?&](?:q|query|ll|destination|origin|center|sll|daddr|viewpoint)=(?:loc:|loc%3A)?\+?(-?\d+\.\d+)(?:,|%2C)(?:\+|%2B|%20|\s)*(-?\d+\.\d+)/i
+  );
   if (queryMatch) {
     const lat = parseFloat(queryMatch[1]);
     const lng = parseFloat(queryMatch[2]);
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
-  // /search/LAT,LNG
-  const searchPathMatch = raw.match(/\/search\/(-?\d+\.\d+),\s*\+?(-?\d+\.\d+)/);
-  if (searchPathMatch) {
-    const lat = parseFloat(searchPathMatch[1]);
-    const lng = parseFloat(searchPathMatch[2]);
+  // /search/LAT,LNG or /place/LAT,LNG
+  const pathCoordsMatch = raw.match(
+    /\/(?:search|place)\/\+?(-?\d+\.\d+)(?:,|%2C)(?:\+|%2B|%20|\s)*(-?\d+\.\d+)/i
+  );
+  if (pathCoordsMatch) {
+    const lat = parseFloat(pathCoordsMatch[1]);
+    const lng = parseFloat(pathCoordsMatch[2]);
+    if (isValidCoords(lat, lng)) return { lat, lng };
+  }
+
+  // DMS format in URL or text, e.g. 10°51'01.8"N 76°16'16.0"E
+  const decoded = safeDecode(raw);
+  const dmsMatch = decoded.match(
+    /(\d{1,2})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]\s*([NS])[\s+_,]*(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]\s*([EW])/i
+  );
+  if (dmsMatch) {
+    const lat = parseDmsToDecimal(
+      dmsMatch[1],
+      dmsMatch[2],
+      dmsMatch[3],
+      dmsMatch[4].toUpperCase()
+    );
+    const lng = parseDmsToDecimal(
+      dmsMatch[5],
+      dmsMatch[6],
+      dmsMatch[7],
+      dmsMatch[8].toUpperCase()
+    );
+    if (isValidCoords(lat, lng)) return { lat, lng };
+  }
+
+  // @LAT,LNG,zoom (camera viewport fallback)
+  const atMatch = raw.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (atMatch) {
+    const lat = parseFloat(atMatch[1]);
+    const lng = parseFloat(atMatch[2]);
     if (isValidCoords(lat, lng)) return { lat, lng };
   }
 
@@ -71,7 +119,8 @@ export function isShortMapUrl(input: string): boolean {
     return (
       u.hostname === "maps.app.goo.gl" ||
       u.hostname === "goo.gl" ||
-      u.hostname === "g.co"
+      u.hostname === "g.co" ||
+      u.hostname === "share.google"
     );
   } catch {
     return false;

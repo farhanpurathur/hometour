@@ -11,6 +11,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -77,6 +78,7 @@ export function AdminUsersLocationsSection({
   const [editCarId, setEditCarId] = useState("");
   const [editMapInput, setEditMapInput] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [resyncingPins, setResyncingPins] = useState(false);
 
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
@@ -161,12 +163,119 @@ export function AdminUsersLocationsSection({
     lng: number | null
   ) {
     const supabase = createClient();
-    const hostEntry = stopHosts.find((h) => h.user_id === userId);
-    if (hostEntry) {
+    const stopIds = stopHosts
+      .filter((h) => h.user_id === userId)
+      .map((h) => h.stop_id);
+    if (stopIds.length > 0) {
       await supabase
         .from("stops")
         .update({ map_url: mapUrl, lat, lng })
-        .eq("id", hostEntry.stop_id);
+        .in("id", stopIds);
+    }
+  }
+
+  async function mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T) => Promise<R>
+  ): Promise<R[]> {
+    const results: R[] = new Array(items.length);
+    let nextIndex = 0;
+    async function runWorker() {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++;
+        results[idx] = await worker(items[idx]);
+      }
+    }
+    const runners = Array.from(
+      { length: Math.min(limit, items.length) },
+      () => runWorker()
+    );
+    await Promise.all(runners);
+    return results;
+  }
+
+  async function handleResyncSavedLinks() {
+    const targets = profiles.filter((u) => Boolean(u.approved_map_url?.trim()));
+    if (targets.length === 0) {
+      setFeedback({
+        type: "err",
+        text: "No students have a saved map link to re-verify.",
+      });
+      return;
+    }
+
+    setResyncingPins(true);
+    setFeedback(null);
+    let updatedCount = 0;
+    let unresolvedCount = 0;
+
+    try {
+      const supabase = createClient();
+      await mapWithConcurrency(targets, 3, async (u) => {
+        const rawUrl = u.approved_map_url!.trim();
+        try {
+          const resolved = await resolveLink(rawUrl);
+          if (resolved.lat == null || resolved.lng == null) {
+            unresolvedCount += 1;
+            return;
+          }
+          const latChanged =
+            u.approved_lat == null ||
+            Math.abs(u.approved_lat - resolved.lat) > 0.0003;
+          const lngChanged =
+            u.approved_lng == null ||
+            Math.abs(u.approved_lng - resolved.lng) > 0.0003;
+          const urlChanged = resolved.resolvedUrl !== rawUrl;
+
+          if (latChanged || lngChanged || urlChanged) {
+            const { error } = await supabase
+              .from("profiles")
+              .update({
+                approved_map_url: resolved.resolvedUrl,
+                approved_lat: resolved.lat,
+                approved_lng: resolved.lng,
+              })
+              .eq("id", u.id);
+            if (!error) {
+              await syncUserStopLocation(
+                u.id,
+                resolved.resolvedUrl,
+                resolved.lat,
+                resolved.lng
+              );
+              if (latChanged || lngChanged) updatedCount += 1;
+            }
+          }
+        } catch {
+          unresolvedCount += 1;
+        }
+      });
+
+      setFeedback({
+        type: "ok",
+        text:
+          updatedCount > 0
+            ? `Checked ${targets.length} saved link(s): updated ${updatedCount} pin(s).${
+                unresolvedCount > 0
+                  ? ` (${unresolvedCount} could not auto-extract coords)`
+                  : ""
+              }`
+            : `Checked ${targets.length} saved link(s): all pins are already up to date.${
+                unresolvedCount > 0
+                  ? ` (${unresolvedCount} link(s) need manual coordinates)`
+                  : ""
+              }`,
+      });
+      onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text:
+          err instanceof Error ? err.message : "Failed to re-sync map pins",
+      });
+    } finally {
+      setResyncingPins(false);
     }
   }
 
@@ -317,8 +426,16 @@ export function AdminUsersLocationsSection({
                 r["Map Link"] ||
                 r.google_maps_link ||
                 r.GoogleMapsLink ||
+                r.google_map_link ||
+                r["Google Map Link"] ||
+                r.maps_link ||
+                r["Maps Link"] ||
                 r.location ||
                 r.Location ||
+                r.link ||
+                r.Link ||
+                r.url ||
+                r.URL ||
                 ""
             ).trim() || undefined,
         }))
@@ -342,8 +459,10 @@ export function AdminUsersLocationsSection({
     setImporting(true);
     setFeedback(null);
     try {
-      const preparedUsers = await Promise.all(
-        importRows.map(async (row) => {
+      const preparedUsers = await mapWithConcurrency(
+        importRows,
+        3,
+        async (row) => {
           if (!row.map_link) return row;
           try {
             const resolved = await resolveLink(row.map_link);
@@ -361,8 +480,15 @@ export function AdminUsersLocationsSection({
               approved_lng: null,
             };
           }
-        })
+        }
       );
+
+      const unresolvedMapCount = preparedUsers.filter(
+        (u) =>
+          "approved_map_url" in u &&
+          u.approved_map_url &&
+          (u.approved_lat == null || u.approved_lng == null)
+      ).length;
 
       const result = await callAdminEdge({
         action: "bulk_import",
@@ -377,6 +503,10 @@ export function AdminUsersLocationsSection({
       setFeedback({
         type: failedList.length > 0 && createdCount === 0 ? "err" : "ok",
         text: `Imported ${createdCount} student(s).${
+          unresolvedMapCount > 0
+            ? ` (${unresolvedMapCount} link(s) saved without exact pin — open Edit or paste lat,lng)`
+            : ""
+        }${
           failedList.length > 0
             ? ` Failed (${failedList.length}): ${failedList
                 .slice(0, 3)
@@ -706,7 +836,7 @@ export function AdminUsersLocationsSection({
             Batch Users &amp; Locations ({filteredProfiles.length}/
             {profiles.length})
           </h3>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {(
               [
                 ["all", "All"],
@@ -727,6 +857,18 @@ export function AdminUsersLocationsSection({
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={handleResyncSavedLinks}
+              disabled={resyncingPins}
+              title="Re-verify coordinates from every student's saved Google Maps link"
+              className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-semibold text-white shadow-2xs hover:bg-indigo-700 disabled:opacity-50 transition"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${resyncingPins ? "animate-spin" : ""}`}
+              />
+              {resyncingPins ? "Re-syncing..." : "Re-sync Pins"}
+            </button>
           </div>
         </div>
 
