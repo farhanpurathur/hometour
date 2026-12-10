@@ -319,6 +319,14 @@ interface WalkingMascot3DProps {
 }
 
 const SIDE_CYCLE: AiDockSide[] = ["bottom", "right", "top", "left"];
+const EDGE_RATIO_STORAGE_KEY = "hometour_ai_edge_ratio";
+const EDGE_PAD = 8;
+const TOP_SAFE = 68;
+const BOTTOM_SAFE = 76;
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
 
 export function WalkingMascot3D({
   onOpen,
@@ -328,14 +336,26 @@ export function WalkingMascot3D({
   onChangeSide,
 }: WalkingMascot3DProps) {
   const [stepIdx, setStepIdx] = useState(0);
-  const [dragDelta, setDragDelta] = useState<{ x: number; y: number } | null>(
+  const [edgeRatio, setEdgeRatio] = useState(0.96);
+  const [viewport, setViewport] = useState<{ w: number; h: number } | null>(
     null
   );
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({
+    w: 96,
+    h: 86,
+  });
+
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
 
   const dragOriginRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
+    startBoxX: number;
+    startBoxY: number;
+    lastBoxX: number;
+    lastBoxY: number;
     moved: boolean;
   } | null>(null);
   const suppressClickRef = useRef(false);
@@ -345,8 +365,33 @@ export function WalkingMascot3D({
       setStepIdx((i) => (i + 1) % FUNNY_ROTATION.length);
     }, 3600);
 
+    const initTimer = setTimeout(() => {
+      if (typeof window !== "undefined") {
+        setViewport({ w: window.innerWidth, h: window.innerHeight });
+        const savedRatio = Number(
+          localStorage.getItem(EDGE_RATIO_STORAGE_KEY)
+        );
+        if (Number.isFinite(savedRatio) && savedRatio >= 0 && savedRatio <= 1) {
+          setEdgeRatio(savedRatio);
+        }
+      }
+      if (bubbleRef.current) {
+        const rect = bubbleRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setBoxSize({ w: rect.width, h: rect.height });
+        }
+      }
+    }, 0);
+
+    const handleResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener("resize", handleResize);
+
     return () => {
       clearInterval(moodTimer);
+      clearTimeout(initTimer);
+      window.removeEventListener("resize", handleResize);
     };
   }, []);
 
@@ -354,12 +399,58 @@ export function WalkingMascot3D({
 
   const current = FUNNY_ROTATION[stepIdx];
 
+  function getSafeBounds(sizeOverride?: { w: number; h: number }) {
+    const w = viewport?.w || 390;
+    const h = viewport?.h || 844;
+    const bw = sizeOverride?.w ?? boxSize.w;
+    const bh = sizeOverride?.h ?? boxSize.h;
+    const minX = EDGE_PAD;
+    const maxX = Math.max(minX, w - bw - EDGE_PAD);
+    const minY = TOP_SAFE;
+    const maxY = Math.max(minY, h - bh - BOTTOM_SAFE);
+    return { w, h, bw, bh, minX, maxX, minY, maxY };
+  }
+
+  function getDockedCoords(sizeOverride?: { w: number; h: number }): {
+    x: number;
+    y: number;
+  } {
+    const { minX, maxX, minY, maxY } = getSafeBounds(sizeOverride);
+    const r = clamp(edgeRatio, 0, 1);
+    if (side === "left") {
+      return { x: minX, y: minY + r * (maxY - minY) };
+    }
+    if (side === "right") {
+      return { x: maxX, y: minY + r * (maxY - minY) };
+    }
+    if (side === "top") {
+      return { x: minX + r * (maxX - minX), y: minY };
+    }
+    return { x: minX + r * (maxX - minX), y: maxY };
+  }
+
+  const docked = getDockedCoords();
+  const activePos = dragPos ?? docked;
+
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if ((e.target as HTMLElement).closest("[data-side-btn]")) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const measured =
+      rect.width > 0 && rect.height > 0
+        ? { w: rect.width, h: rect.height }
+        : boxSize;
+    if (rect.width > 0 && rect.height > 0) {
+      setBoxSize(measured);
+    }
+    const startCoords = getDockedCoords(measured);
     dragOriginRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
+      startBoxX: startCoords.x,
+      startBoxY: startCoords.y,
+      lastBoxX: startCoords.x,
+      lastBoxY: startCoords.y,
       moved: false,
     };
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -370,11 +461,16 @@ export function WalkingMascot3D({
     if (!origin || origin.pointerId !== e.pointerId) return;
     const dx = e.clientX - origin.startX;
     const dy = e.clientY - origin.startY;
-    if (!origin.moved && Math.hypot(dx, dy) > 10) {
+    if (!origin.moved && Math.hypot(dx, dy) > 8) {
       origin.moved = true;
     }
     if (origin.moved) {
-      setDragDelta({ x: dx, y: dy });
+      const { minX, maxX, minY, maxY } = getSafeBounds();
+      const nextX = clamp(origin.startBoxX + dx, minX, maxX);
+      const nextY = clamp(origin.startBoxY + dy, minY, maxY);
+      origin.lastBoxX = nextX;
+      origin.lastBoxY = nextY;
+      setDragPos({ x: nextX, y: nextY });
     }
   }
 
@@ -394,33 +490,44 @@ export function WalkingMascot3D({
         suppressClickRef.current = false;
       }, 150);
 
-      const w = window.innerWidth || 390;
-      const h = window.innerHeight || 844;
-      const distLeft = e.clientX;
-      const distRight = w - e.clientX;
-      const distTop = e.clientY;
-      const distBottom = h - e.clientY;
-      const min = Math.min(distLeft, distRight, distTop, distBottom);
+      const { bw, bh, minX, maxX, minY, maxY } = getSafeBounds();
+      const boxX = origin.lastBoxX;
+      const boxY = origin.lastBoxY;
+      const cx = boxX + bw / 2;
+      const cy = boxY + bh / 2;
+
+      // Snap strictly to the nearest perimeter side so it never stays in the center
+      const distLeft = cx - minX;
+      const distRight = maxX + bw - cx;
+      const distTop = cy - minY;
+      const distBottom = maxY + bh - cy;
+      const minDist = Math.min(distLeft, distRight, distTop, distBottom);
 
       let nextSide: AiDockSide = "bottom";
-      if (min === distLeft) nextSide = "left";
-      else if (min === distRight) nextSide = "right";
-      else if (min === distTop) nextSide = "top";
-      else nextSide = "bottom";
+      let nextRatio = edgeRatio;
 
+      if (minDist === distLeft) {
+        nextSide = "left";
+        nextRatio = clamp((boxY - minY) / Math.max(1, maxY - minY), 0, 1);
+      } else if (minDist === distRight) {
+        nextSide = "right";
+        nextRatio = clamp((boxY - minY) / Math.max(1, maxY - minY), 0, 1);
+      } else if (minDist === distTop) {
+        nextSide = "top";
+        nextRatio = clamp((boxX - minX) / Math.max(1, maxX - minX), 0, 1);
+      } else {
+        nextSide = "bottom";
+        nextRatio = clamp((boxX - minX) / Math.max(1, maxX - minX), 0, 1);
+      }
+
+      setEdgeRatio(nextRatio);
+      if (typeof window !== "undefined") {
+        localStorage.setItem(EDGE_RATIO_STORAGE_KEY, String(nextRatio));
+      }
       onChangeSide?.(nextSide);
     }
-    setDragDelta(null);
+    setDragPos(null);
   }
-
-  const containerPosClass =
-    side === "top"
-      ? "top-16 right-3 items-start justify-end"
-      : side === "left"
-      ? "top-1/2 -translate-y-1/2 left-2 items-center justify-start"
-      : side === "right"
-      ? "top-1/2 -translate-y-1/2 right-2 items-center justify-end"
-      : "bottom-20 right-3 items-end justify-end";
 
   const cycleNextSide = () => {
     const idx = SIDE_CYCLE.indexOf(side);
@@ -428,66 +535,93 @@ export function WalkingMascot3D({
     onChangeSide?.(next);
   };
 
-  return (
-    <div
-      className={`pointer-events-none fixed z-[600] flex ${containerPosClass}`}
-    >
-      <motion.div
-        animate={dragDelta ? { x: dragDelta.x, y: dragDelta.y } : { x: 0, y: 0 }}
-        transition={{ duration: 0 }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onClick={() => {
-          if (!suppressClickRef.current) onOpen();
-        }}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onOpen();
-          }
-        }}
-        aria-label="Open AI Assistant (drag to move to any side)"
-        className="pointer-events-auto relative flex flex-col items-center cursor-grab active:cursor-grabbing touch-none select-none"
-      >
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={current.line}
-            initial={{ opacity: 0, y: 6, scale: 0.85 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -4, scale: 0.9 }}
-            transition={{ duration: 0.25 }}
-            className="mb-0.5 flex items-center gap-1 whitespace-nowrap rounded-2xl bg-slate-950/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-lg border border-white/15 backdrop-blur-xs"
-          >
-            <span>{current.line}</span>
-            {onChangeSide && (
-              <button
-                type="button"
-                data-side-btn="true"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  cycleNextSide();
-                }}
-                title="Move AI Assistant to another side (or drag anywhere)"
-                className="ml-0.5 rounded-full bg-white/15 hover:bg-white/30 p-0.5 text-emerald-300"
-              >
-                <Move className="h-2.5 w-2.5" />
-              </button>
-            )}
-          </motion.div>
-        </AnimatePresence>
+  // Fallback class before client viewport mounts (SSR-safe)
+  const fallbackPosClass =
+    side === "top"
+      ? "top-[68px] right-2"
+      : side === "left"
+      ? "top-1/2 -translate-y-1/2 left-2"
+      : side === "right"
+      ? "top-1/2 -translate-y-1/2 right-2"
+      : "bottom-[76px] right-2";
 
-        <MascotFace3D
-          mood={current.mood}
-          size={56}
-          isWalking={!dragDelta}
-          facingLeft={side !== "left"}
-          isAdmin={isAdmin}
-        />
-      </motion.div>
-    </div>
+  return (
+    <motion.div
+      ref={bubbleRef}
+      style={
+        viewport
+          ? {
+              position: "fixed",
+              left: 0,
+              top: 0,
+              zIndex: 600,
+            }
+          : undefined
+      }
+      animate={
+        viewport
+          ? { x: activePos.x, y: activePos.y }
+          : undefined
+      }
+      transition={
+        dragPos
+          ? { duration: 0 }
+          : { type: "spring", stiffness: 420, damping: 32 }
+      }
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onClick={() => {
+        if (!suppressClickRef.current) onOpen();
+      }}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      aria-label="Open AI Assistant (drag to move along any side)"
+      className={`${
+        viewport ? "" : `fixed z-[600] ${fallbackPosClass}`
+      } pointer-events-auto flex flex-col items-center cursor-grab active:cursor-grabbing touch-none select-none`}
+    >
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={current.line}
+          initial={{ opacity: 0, y: 6, scale: 0.85 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -4, scale: 0.9 }}
+          transition={{ duration: 0.25 }}
+          className="mb-0.5 flex items-center gap-1 whitespace-nowrap rounded-2xl bg-slate-950/90 px-2 py-0.5 text-[10px] font-bold text-white shadow-lg border border-white/15 backdrop-blur-xs"
+        >
+          <span>{current.line}</span>
+          {onChangeSide && (
+            <button
+              type="button"
+              data-side-btn="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                cycleNextSide();
+              }}
+              title="Move AI Assistant to another side (or drag along any side)"
+              className="ml-0.5 rounded-full bg-white/15 hover:bg-white/30 p-0.5 text-emerald-300"
+            >
+              <Move className="h-2.5 w-2.5" />
+            </button>
+          )}
+        </motion.div>
+      </AnimatePresence>
+
+      <MascotFace3D
+        mood={current.mood}
+        size={56}
+        isWalking={!dragPos}
+        facingLeft={side !== "left"}
+        isAdmin={isAdmin}
+      />
+    </motion.div>
   );
 }
