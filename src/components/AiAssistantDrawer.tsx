@@ -61,6 +61,7 @@ const USER_QUICK_PROMPTS = [
 ];
 
 const ADMIN_QUICK_PROMPTS = [
+  "Which students haven't added a Google Map link?",
   "Show pending location requests",
   "Which stops are missing GPS pins or menus?",
   "Set announcement: Bus leaves at 8:30 AM sharp!",

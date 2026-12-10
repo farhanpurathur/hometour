@@ -5,12 +5,48 @@ import { STOP_ICONS } from "@/lib/stop-icons";
 import { parseCoordsFromMapInput } from "@/lib/map-utils";
 import type { DietaryType, FoodType } from "@/lib/types";
 
-const FALLBACK_MODELS = [
-  process.env.OPENROUTER_MODEL || "google/gemma-4-26b-a4b-it:free",
-  "google/gemma-4-31b-it:free",
-  "nvidia/nemotron-3.5-lightning:free",
-  "nvidia/nemotron-3.5-super-vl:free",
+interface ModelSpec {
+  id: string;
+  disableReasoning: boolean;
+  maxTokens?: number;
+}
+
+const MODEL_CANDIDATES: ModelSpec[] = [
+  { id: "nvidia/nemotron-3.5-lightning:free", disableReasoning: true },
+  { id: "nvidia/nemotron-3-ultra-550b-a55b:free", disableReasoning: true },
+  { id: "nvidia/nemotron-3.5-super-vl:free", disableReasoning: true },
+  { id: "openrouter/free", disableReasoning: true },
+  ...(process.env.OPENROUTER_MODEL &&
+  process.env.OPENROUTER_MODEL !== "nvidia/nemotron-3.5-lightning:free"
+    ? [{ id: process.env.OPENROUTER_MODEL, disableReasoning: true }]
+    : []),
+  { id: "google/gemma-4-26b-a4b-it:free", disableReasoning: true },
+  { id: "google/gemma-4-31b-it:free", disableReasoning: true },
+  { id: "meta/muse-ember-1.1:free", disableReasoning: false, maxTokens: 900 },
+  { id: "liquid/lfm-3-1.7b:free", disableReasoning: false, maxTokens: 900 },
 ];
+
+// Short-lived per-instance cooldown so rate-limited models are skipped immediately
+const rateLimitedUntil = new Map<string, number>();
+
+function formatUpstreamError(status: number, rawBody: string): string {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: { message?: string; metadata?: { raw?: string } };
+    };
+    const rawMsg = parsed?.error?.metadata?.raw || parsed?.error?.message || "";
+    if (status === 429 || rawMsg.toLowerCase().includes("rate-limited")) {
+      return "All AI models are briefly busy right now. Please try again in a few seconds.";
+    }
+    if (rawMsg) return rawMsg.slice(0, 180);
+  } catch {
+    // Non-JSON error body
+  }
+  if (status === 429) {
+    return "All AI models are briefly busy right now. Please try again in a few seconds.";
+  }
+  return "AI service is temporarily unavailable. Please try again shortly.";
+}
 
 const VALID_FOOD_TYPES = new Set<FoodType>([
   "breakfast",
@@ -125,6 +161,8 @@ export async function POST(request: Request) {
           { data: carLocations },
           { count: photoCount },
           locationReqRes,
+          myProfileLocRes,
+          myLatestReqRes,
         ] = await Promise.all([
           supabase
             .from("trip_settings")
@@ -139,11 +177,15 @@ export async function POST(request: Request) {
             .order("day_number", { ascending: true })
             .order("sort_order", { ascending: true }),
           supabase.from("stop_hosts").select("stop_id, user_id"),
-          supabase
-            .from("profiles")
-            .select(
-              "id, display_name, username, phone, car_id, approved_map_url, approved_lat, approved_lng"
-            ),
+          isAdmin
+            ? supabase
+                .from("profiles")
+                .select(
+                  "id, display_name, username, phone, car_id, approved_map_url, approved_lat, approved_lng"
+                )
+            : supabase
+                .from("profiles")
+                .select("id, display_name, car_id"),
           supabase
             .from("menu_items")
             .select("id, stop_id, name, food_type, dietary, icon_key"),
@@ -160,12 +202,28 @@ export async function POST(request: Request) {
                 .select("id, user_id, map_url, lat, lng, status, created_at")
                 .order("created_at", { ascending: false })
             : Promise.resolve({ data: [] }),
+          !isAdmin
+            ? supabase
+                .from("profiles")
+                .select("approved_map_url, approved_lat, approved_lng")
+                .eq("id", user.id)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+          !isAdmin
+            ? supabase
+                .from("location_requests")
+                .select("status, admin_note, created_at")
+                .eq("user_id", user.id)
+                .order("created_at", { ascending: false })
+                .limit(1)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
         ]);
 
         const profileList = (profiles || []) as Array<{
           id: string;
           display_name: string;
-          username: string;
+          username?: string;
           car_id: string | null;
           phone?: string | null;
           approved_map_url?: string | null;
@@ -223,7 +281,7 @@ export async function POST(request: Request) {
             time: s.planned_time_label,
             mins: s.duration_minutes,
             status: s.status,
-            pinned: Boolean(s.lat && s.lng),
+            ...(isAdmin ? { pinned: s.lat != null && s.lng != null } : {}),
           };
           if (isAdmin) entry.stop_id = s.id;
           if (menu.length > 0) {
@@ -258,10 +316,35 @@ export async function POST(request: Request) {
         let systemPrompt = "";
 
         if (!isAdmin) {
+          const myCar = currentUserProfile?.car_id
+            ? (cars || []).find((c) => c.id === currentUserProfile.car_id)?.name || null
+            : null;
+          const myLoc = myProfileLocRes?.data as {
+            approved_map_url?: string | null;
+            approved_lat?: number | null;
+            approved_lng?: number | null;
+          } | null;
+          const myLatestReq = myLatestReqRes?.data as {
+            status?: string;
+            admin_note?: string | null;
+          } | null;
+
           const userContext = {
             role: "user",
             trip: settings || { app_name: "Home Tour", total_days: 3 },
-            current_user: currentUserProfile?.display_name || "Batchmate",
+            current_user: {
+              name: currentUserProfile?.display_name || "Batchmate",
+              car: myCar,
+              my_location_link_saved: Boolean(myLoc?.approved_map_url?.trim()),
+              my_pin_ready:
+                myLoc?.approved_lat != null && myLoc?.approved_lng != null,
+              my_latest_location_request: myLatestReq
+                ? {
+                    status: myLatestReq.status,
+                    ...(myLatestReq.admin_note ? { note: myLatestReq.admin_note } : {}),
+                  }
+                : null,
+            },
             total_batchmates: profileList.length,
             total_photos_uploaded: photoCount ?? 0,
             schedule_stops: safeStops,
@@ -269,13 +352,14 @@ export async function POST(request: Request) {
           };
 
           systemPrompt = [
-            `You are the cheerful 3D tour buddy AI for "${userContext.trip.app_name}".`,
-            `Speaking with a regular batchmate/student (NOT admin). Be fast, clear, and concise.`,
-            `RULES:`,
-            `1. Answer directly using ONLY the trip context below (schedules, stops, menus, cars, GPS status, user actions).`,
-            `2. NEVER reveal API keys, passwords, phone numbers, internal emails, pending requests, or admin controls.`,
-            `3. If asked for admin actions, politely note only the Admin can perform them.`,
-            `4. Use crisp mobile-friendly bullets and a friendly tone.`,
+            `You are the cheerful, accurate 3D Tour Buddy AI for "${userContext.trip.app_name}".`,
+            `You are speaking with a STANDARD USER / STUDENT (${userContext.current_user.name}), NOT an Admin.`,
+            `STRICT ROLE & ACCURACY RULES:`,
+            `1. Answer directly, accurately, and concisely using ONLY the JSON data below. Never invent or guess names, times, dishes, or statuses.`,
+            `2. READ-ONLY USER ACCESS: You CANNOT modify stops, menus, cars, trip settings, users, or location requests, and you MUST NEVER output \`\`\`action-json blocks.`,
+            `3. RESTRICTED ADMIN DATA: You do NOT have access to (and MUST NEVER reveal or fabricate) other students' phone numbers, usernames, passwords, personal map links, who has or hasn't submitted Google Maps locations, pending location requests of others, or API keys/secrets.`,
+            `4. If the user asks to perform an admin action OR asks for restricted student/admin data (such as who didn't enter Google Map links, student phone numbers, or pending requests), politely refuse and say that only an Admin can access or do that.`,
+            `5. You CAN tell the user about their own \`current_user\` car and own location approval status, plus public trip schedule, stops, menus, and live car GPS info.`,
             `DATA:`,
             JSON.stringify(userContext),
           ].join("\n");
@@ -287,21 +371,59 @@ export async function POST(request: Request) {
               user_id: r.user_id,
               student: profileMap.get(r.user_id)?.display_name || "Student",
               map_url: r.map_url,
-              has_coords: Boolean(r.lat && r.lng),
+              has_coords: r.lat != null && r.lng != null,
             }));
+
+          const pendingUserIdSet = new Set(
+            pendingReqRaw.filter((r) => r.status === "pending").map((r) => r.user_id)
+          );
+          const carNameById = new Map((cars || []).map((c) => [c.id, c.name]));
+
+          const studentRecords = profileList.map((p) => {
+            const hasMapLink = Boolean(p.approved_map_url?.trim());
+            const hasPin = p.approved_lat != null && p.approved_lng != null;
+            return {
+              user_id: p.id,
+              name: p.display_name,
+              username: p.username || "",
+              car: p.car_id ? carNameById.get(p.car_id) || "Assigned" : null,
+              car_id: p.car_id,
+              has_map_link: hasMapLink,
+              has_pin: hasPin,
+              pinned: hasPin,
+              pending_request: pendingUserIdSet.has(p.id),
+              ...(p.phone ? { phone: p.phone } : {}),
+            };
+          });
+
+          const adminSummary = {
+            total_students: studentRecords.length,
+            students_without_gmap_link: studentRecords
+              .filter((s) => !s.has_map_link && !s.has_pin)
+              .map((s) => s.name),
+            students_with_link_but_missing_pin: studentRecords
+              .filter((s) => s.has_map_link && !s.has_pin)
+              .map((s) => s.name),
+            students_with_pending_request: studentRecords
+              .filter((s) => s.pending_request)
+              .map((s) => s.name),
+            unassigned_car_students: studentRecords
+              .filter((s) => !s.car_id)
+              .map((s) => s.name),
+            stops_missing_pin: safeStops
+              .filter((s) => !s.pinned)
+              .map((s) => String(s.title)),
+            stops_missing_menu: safeStops
+              .filter((s) => !Array.isArray(s.menu) || s.menu.length === 0)
+              .map((s) => String(s.title)),
+          };
 
           const adminContext = {
             role: "admin",
             trip: settings || { app_name: "Home Tour", total_days: 3 },
             current_admin: currentUserProfile?.display_name || "Admin",
-            students: profileList.map((p) => ({
-              user_id: p.id,
-              name: p.display_name,
-              username: p.username,
-              car_id: p.car_id,
-              pinned: Boolean(p.approved_lat && p.approved_lng),
-              ...(p.phone ? { phone: p.phone } : {}),
-            })),
+            summary: adminSummary,
+            students: studentRecords,
             pending_location_requests: pendingRequests,
             total_photos_uploaded: photoCount ?? 0,
             schedule_stops: safeStops,
@@ -311,10 +433,10 @@ export async function POST(request: Request) {
           };
 
           systemPrompt = [
-            `You are the fast Admin Copilot for "${adminContext.trip.app_name}" speaking with Admin (${adminContext.current_admin}).`,
+            `You are the fast, high-precision Admin Copilot for "${adminContext.trip.app_name}" speaking with Admin (${adminContext.current_admin}).`,
             `RULES:`,
             `1. NEVER reveal raw API keys, secrets, or passwords.`,
-            `2. Answer concisely using the live Admin JSON data below.`,
+            `2. Answer concisely and with 100% accuracy using ONLY the live Admin JSON data below (check \`summary\` first for counts and exact name lists — never invent, omit, or guess names or IDs).`,
             `3. To PERFORM an admin action, reply briefly AND append ONE fenced block \`\`\`action-json at the very end with {"actions":[...]}.`,
             `4. Use ONLY exact UUIDs from the JSON below. Schemas:`,
             `- {"type":"update_trip_settings","batch_name":"string?","total_days":number?,"announcement":"string|null?"}`,
@@ -347,13 +469,41 @@ export async function POST(request: Request) {
           progress: 58,
         });
 
-        const uniqueModels = Array.from(new Set(FALLBACK_MODELS));
-        let lastError = "AI service temporarily unavailable";
+        const nowTs = Date.now();
+        const dedupedSpecs: ModelSpec[] = [];
+        const seenIds = new Set<string>();
+        for (const spec of MODEL_CANDIDATES) {
+          if (!spec.id || seenIds.has(spec.id)) continue;
+          seenIds.add(spec.id);
+          dedupedSpecs.push(spec);
+        }
 
-        for (const model of uniqueModels) {
+        const readySpecs = dedupedSpecs.filter(
+          (s) => (rateLimitedUntil.get(s.id) ?? 0) <= nowTs
+        );
+        const specsToTry = readySpecs.length > 0 ? readySpecs : dedupedSpecs;
+
+        let lastError = "AI service is temporarily unavailable. Please try again shortly.";
+
+        for (const spec of specsToTry) {
+          const model = spec.id;
           const timeoutController = new AbortController();
-          const connectTimer = setTimeout(() => timeoutController.abort(), 12000);
+          const connectTimer = setTimeout(() => timeoutController.abort(), 7000);
           try {
+            const payloadBody: Record<string, unknown> = {
+              model,
+              messages: [
+                { role: "system", content: systemPrompt },
+                ...sanitizedMessages,
+              ],
+              max_tokens: spec.maxTokens ?? 550,
+              temperature: 0.15,
+              stream: true,
+            };
+            if (spec.disableReasoning) {
+              payloadBody.reasoning = { enabled: false };
+            }
+
             const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
               method: "POST",
               signal: timeoutController.signal,
@@ -362,22 +512,16 @@ export async function POST(request: Request) {
                 "Content-Type": "application/json",
                 "X-Title": "Home Tour AI Assistant",
               },
-              body: JSON.stringify({
-                model,
-                messages: [
-                  { role: "system", content: systemPrompt },
-                  ...sanitizedMessages,
-                ],
-                max_tokens: 550,
-                temperature: 0.35,
-                stream: true,
-              }),
+              body: JSON.stringify(payloadBody),
             });
 
             if (!res.ok || !res.body) {
               clearTimeout(connectTimer);
               const errText = await res.text().catch(() => "");
-              lastError = errText.slice(0, 200) || `HTTP ${res.status}`;
+              if (res.status === 429) {
+                rateLimitedUntil.set(model, Date.now() + 60_000);
+              }
+              lastError = formatUpstreamError(res.status, errText);
               emit({
                 type: "stage",
                 stage: "analyzing",
@@ -541,14 +685,14 @@ export async function POST(request: Request) {
                   })
                   .eq("id", reqRow.user_id);
 
-                const hostEntry = (stopHosts || []).find(
-                  (h) => h.user_id === reqRow.user_id
-                );
-                if (hostEntry) {
+                const hostStopIds = (stopHosts || [])
+                  .filter((h) => h.user_id === reqRow.user_id)
+                  .map((h) => h.stop_id);
+                if (hostStopIds.length > 0) {
                   await supabase
                     .from("stops")
                     .update({ map_url: reqRow.map_url, lat, lng })
-                    .eq("id", hostEntry.stop_id);
+                    .in("id", hostStopIds);
                 }
               }
 
